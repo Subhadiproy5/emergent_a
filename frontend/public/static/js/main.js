@@ -162,12 +162,16 @@ class ChatApp {
                 this.isLoggedIn = false;
                 this.userProfile = null;
                 this.updateUIForLoggedOut();
-                this.authModal.show();
+                // Don't auto-pop the auth modal — user can click Login when ready.
+                // Free chat (5 messages) still works without logging in.
+                this.showChatView(true);
             }
         } catch (e) {
             console.error('auth check', e);
+            this.isLoggedIn = false;
+            this.userProfile = null;
             this.updateUIForLoggedOut();
-            this.authModal.show();
+            this.showChatView(true);
         }
     }
 
@@ -270,8 +274,11 @@ class ChatApp {
         this.isLoggedIn = false; this.userProfile = null; this.currentConversationId = null;
         this.updateUIForLoggedOut();
         this.conversationsList.innerHTML = '';
+        // Also clear other histories
+        const d = document.getElementById('documentsList'); if (d) d.innerHTML = '';
+        const td = document.getElementById('textDraftsList'); if (td) td.innerHTML = '';
+        const sd = document.getElementById('sheetDraftsList'); if (sd) sd.innerHTML = '';
         this.showWelcome();
-        this.authModal.show();
     }
 
     async handleProfileUpdate() {
@@ -1446,7 +1453,22 @@ class ScribeEditor {
                 const html = '<table border="1" style="border-collapse:collapse;width:100%;"><tr><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td></tr></table><p></p>';
                 this.cmd('insertHTML', html);
             }));
-            tb.appendChild(mkBtn('fa-image', 'Insert image (URL)', () => {
+            tb.appendChild(mkBtn('fa-image', 'Upload image from device', () => {
+                const fi = document.createElement('input');
+                fi.type = 'file'; fi.accept = 'image/*';
+                fi.addEventListener('change', () => {
+                    const f = fi.files && fi.files[0]; if (!f) return;
+                    if (f.size > 4 * 1024 * 1024) { this.app.showError('Image too large (max 4MB)'); return; }
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        const html = `<img src="${reader.result}" style="max-width:100%;" alt="${this.app.escapeHtml(f.name)}">`;
+                        this.cmd('insertHTML', html);
+                    };
+                    reader.readAsDataURL(f);
+                });
+                fi.click();
+            }));
+            tb.appendChild(mkBtn('fa-link-simple', 'Image by URL', () => {
                 const url = prompt('Image URL:'); if (url) this.cmd('insertImage', url);
             }));
             tb.appendChild(sep());
@@ -1521,9 +1543,11 @@ class GridlyEditor {
     constructor(app) {
         this.app = app;
         this.draftId = null;
-        this.rows = 30; this.cols = 12;
-        this.cells = {}; // {"R,C": {value, bold, italic, align, fill}}
+        // Multi-sheet model
+        this.sheets = [this._blankSheet('Sheet1')];
+        this.activeSheetIdx = 0;
         this.active = { r: 0, c: 0 };
+        // DOM refs
         this.canvas = document.getElementById('sheetCanvas');
         this.titleInput = document.getElementById('sheetTitle');
         this.toolbar = document.getElementById('sheetToolbar');
@@ -1535,6 +1559,12 @@ class GridlyEditor {
         this._bound = false;
     }
 
+    _blankSheet(name) {
+        return { name, rows: 30, cols: 12, cells: {} };
+    }
+
+    get sheet() { return this.sheets[this.activeSheetIdx]; }
+
     init() {
         if (!this._bound) {
             this._bound = true;
@@ -1544,22 +1574,37 @@ class GridlyEditor {
                 this.activeTab = t.dataset.tab;
                 this.renderToolbar();
             }));
-            document.getElementById('sheetNew').addEventListener('click', () => this.newSheet());
+            document.getElementById('sheetNew').addEventListener('click', () => this.newWorkbook());
             document.getElementById('sheetSave').addEventListener('click', () => this.saveDraft());
             document.querySelectorAll('#sheetView .editor-export-menu a').forEach(a => {
                 a.addEventListener('click', e => { e.preventDefault(); this.exportAs(a.dataset.fmt); });
             });
-            this.formulaInput.addEventListener('input', () => this._setActiveValue(this.formulaInput.value));
+            this.formulaInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter') { e.preventDefault(); this._commitFormulaBar(); }
+            });
+            // Ensure tabs strip container exists
+            if (!document.getElementById('sheetTabsStrip')) {
+                const strip = document.createElement('div');
+                strip.id = 'sheetTabsStrip';
+                strip.className = 'sheet-tabs-strip';
+                this.canvas.parentNode.appendChild(strip);
+            }
         }
-        if (!Object.keys(this.cells).length) {
-            // Seed with a sample
+        // Seed if empty
+        if (Object.keys(this.sheet.cells).length === 0 && this.sheets.length === 1) {
             this.setCell(0,0,'Item'); this.setCell(0,1,'Qty'); this.setCell(0,2,'Price'); this.setCell(0,3,'Total');
-            ['Apple','Bread','Milk'].forEach((n,i)=>{ this.setCell(i+1,0,n); this.setCell(i+1,1,(i+1)); this.setCell(i+1,2,(i+1)*3); });
+            ['Apple','Bread','Milk'].forEach((n,i)=>{
+                this.setCell(i+1,0,n); this.setCell(i+1,1,(i+1)); this.setCell(i+1,2,(i+1)*3);
+                this.setCell(i+1,3, '=B'+(i+2)+'*C'+(i+2));
+            });
+            this.setCell(4,0,'Total'); this.setCell(4,3,'=SUM(D2:D4)');
             this._setCellAttrs(0,0,{bold:true}); this._setCellAttrs(0,1,{bold:true,align:'center'});
             this._setCellAttrs(0,2,{bold:true,align:'right'}); this._setCellAttrs(0,3,{bold:true,align:'right'});
+            this._setCellAttrs(4,0,{bold:true}); this._setCellAttrs(4,3,{bold:true});
         }
         this.renderToolbar();
         this.renderGrid();
+        this.renderSheetTabs();
     }
 
     static colName(c) {
@@ -1567,31 +1612,169 @@ class GridlyEditor {
         while (c > 0) { const r = (c - 1) % 26; s = String.fromCharCode(65 + r) + s; c = Math.floor((c - 1)/26); }
         return s;
     }
+    static parseRef(ref) {
+        const m = /^([A-Z]+)(\d+)$/.exec(ref.trim().toUpperCase()); if (!m) return null;
+        let col = 0; for (const ch of m[1]) col = col * 26 + (ch.charCodeAt(0) - 64);
+        return { r: parseInt(m[2], 10) - 1, c: col - 1 };
+    }
 
     key(r, c) { return r + ',' + c; }
-    getCell(r, c) { return this.cells[this.key(r, c)] || {}; }
-    setCell(r, c, value) {
+    getCell(r, c) { return this.sheet.cells[this.key(r, c)] || {}; }
+    setCell(r, c, raw) {
         const k = this.key(r, c);
-        if (!this.cells[k]) this.cells[k] = {};
-        this.cells[k].value = value;
+        if (!this.sheet.cells[k]) this.sheet.cells[k] = {};
+        const cell = this.sheet.cells[k];
+        const s = (raw == null) ? '' : String(raw);
+        if (s.startsWith('=')) {
+            cell.formula = s;
+            cell.value = this._evalFormula(s);
+        } else {
+            delete cell.formula;
+            cell.value = raw;
+        }
     }
     _setCellAttrs(r, c, attrs) {
         const k = this.key(r, c);
-        if (!this.cells[k]) this.cells[k] = {};
-        Object.assign(this.cells[k], attrs);
-    }
-    _setActiveValue(v) {
-        const {r, c} = this.active;
-        this.setCell(r, c, v);
-        const td = this.canvas.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
-        if (td) td.querySelector('input').value = v;
+        if (!this.sheet.cells[k]) this.sheet.cells[k] = {};
+        Object.assign(this.sheet.cells[k], attrs);
     }
 
-    newSheet() {
-        if (!confirm('Discard current sheet?')) return;
-        this.draftId = null; this.titleInput.value = 'Untitled'; this.cells = {};
+    // ===== Formula engine =====
+    _evalFormula(expr, visiting = new Set()) {
+        try {
+            let s = expr.startsWith('=') ? expr.slice(1) : expr;
+            // Expand functions first (non-nested simple)
+            const funcs = ['SUM','AVG','AVERAGE','MIN','MAX','COUNT','PRODUCT'];
+            let safety = 20;
+            while (safety-- > 0) {
+                const m = new RegExp('(' + funcs.join('|') + ')\\(([^()]*)\\)', 'i').exec(s);
+                if (!m) break;
+                const fname = m[1].toUpperCase();
+                const args = this._collectArgs(m[2], visiting);
+                const v = this._applyFn(fname, args);
+                s = s.slice(0, m.index) + String(v) + s.slice(m.index + m[0].length);
+            }
+            // Replace any remaining single refs (A1, B12, …) with their numeric values
+            s = s.replace(/[A-Z]+\d+/g, (ref) => {
+                const p = GridlyEditor.parseRef(ref); if (!p) return ref;
+                const v = this._refToNumber(p.r, p.c, visiting);
+                return String(v == null ? 0 : v);
+            });
+            // Whitelist arithmetic only (digits, ops, spaces, parens, dot, e/E, minus)
+            if (!/^[\d+\-*/().,\sEe]*$/.test(s)) return '#ERR';
+            const out = Function('"use strict"; return (' + s + ')')();
+            if (typeof out === 'number' && isFinite(out)) {
+                return Number.isInteger(out) ? out : +out.toFixed(6);
+            }
+            return out;
+        } catch (e) { return '#ERR'; }
+    }
+
+    _collectArgs(inside, visiting) {
+        // Split args by comma (top level — but we've already stripped inner parens)
+        const out = [];
+        inside.split(',').forEach(part => {
+            part = part.trim(); if (!part) return;
+            const mRange = /^([A-Z]+\d+):([A-Z]+\d+)$/.exec(part.toUpperCase());
+            if (mRange) {
+                const a = GridlyEditor.parseRef(mRange[1]);
+                const b = GridlyEditor.parseRef(mRange[2]);
+                if (a && b) {
+                    const r1 = Math.min(a.r, b.r), r2 = Math.max(a.r, b.r);
+                    const c1 = Math.min(a.c, b.c), c2 = Math.max(a.c, b.c);
+                    for (let r = r1; r <= r2; r++)
+                        for (let c = c1; c <= c2; c++)
+                            out.push(this._refToNumber(r, c, visiting));
+                }
+                return;
+            }
+            const p = GridlyEditor.parseRef(part);
+            if (p) { out.push(this._refToNumber(p.r, p.c, visiting)); return; }
+            // Plain number
+            const n = parseFloat(part);
+            out.push(isNaN(n) ? null : n);
+        });
+        return out;
+    }
+
+    _refToNumber(r, c, visiting) {
+        const k = this.key(r, c);
+        if (visiting.has(k)) return 0;          // circular guard
+        const cell = this.sheet.cells[k];
+        if (!cell) return 0;
+        if (cell.formula) {
+            visiting.add(k);
+            const v = this._evalFormula(cell.formula, visiting);
+            visiting.delete(k);
+            const n = parseFloat(v); return isNaN(n) ? 0 : n;
+        }
+        const n = parseFloat(cell.value); return isNaN(n) ? 0 : n;
+    }
+
+    _applyFn(name, args) {
+        const nums = args.map(a => { const n = parseFloat(a); return isNaN(n) ? null : n; }).filter(v => v != null);
+        switch (name) {
+            case 'SUM': return nums.reduce((s, v) => s + v, 0);
+            case 'AVG':
+            case 'AVERAGE': return nums.length ? nums.reduce((s, v) => s + v, 0) / nums.length : 0;
+            case 'MIN': return nums.length ? Math.min(...nums) : 0;
+            case 'MAX': return nums.length ? Math.max(...nums) : 0;
+            case 'COUNT': return nums.length;
+            case 'PRODUCT': return nums.reduce((s, v) => s * v, 1);
+            default: return 0;
+        }
+    }
+
+    _recomputeAllFormulas() {
+        // Recompute every cell that has a formula (handles dependencies on edits)
+        const ents = Object.entries(this.sheet.cells);
+        for (const [k, cell] of ents) {
+            if (cell.formula) cell.value = this._evalFormula(cell.formula);
+        }
+    }
+
+    _commitFormulaBar() {
+        const {r, c} = this.active;
+        this.setCell(r, c, this.formulaInput.value);
+        this._recomputeAllFormulas();
+        this.renderGrid();
+    }
+
+    newWorkbook() {
+        if (!confirm('Discard current workbook?')) return;
+        this.draftId = null; this.titleInput.value = 'Untitled';
+        this.sheets = [this._blankSheet('Sheet1')]; this.activeSheetIdx = 0;
         this.init();
-        this.setStatus('New blank sheet');
+        this.setStatus('New blank workbook');
+    }
+
+    addSheet() {
+        let i = this.sheets.length + 1; let name = 'Sheet' + i;
+        while (this.sheets.some(s => s.name === name)) { i++; name = 'Sheet' + i; }
+        this.sheets.push(this._blankSheet(name));
+        this.activeSheetIdx = this.sheets.length - 1;
+        this.renderGrid(); this.renderSheetTabs();
+    }
+    deleteSheet(idx) {
+        if (this.sheets.length === 1) { this.app.showError('Workbook must have at least one sheet'); return; }
+        if (!confirm('Delete sheet "' + this.sheets[idx].name + '"?')) return;
+        this.sheets.splice(idx, 1);
+        this.activeSheetIdx = Math.max(0, this.activeSheetIdx >= this.sheets.length ? this.sheets.length - 1 : (idx <= this.activeSheetIdx ? Math.max(0, this.activeSheetIdx - 1) : this.activeSheetIdx));
+        this.renderGrid(); this.renderSheetTabs();
+    }
+    renameSheet(idx) {
+        const n = prompt('Rename sheet:', this.sheets[idx].name);
+        if (!n || !n.trim()) return;
+        if (this.sheets.some((s, i) => i !== idx && s.name === n.trim())) { this.app.showError('Sheet name must be unique'); return; }
+        this.sheets[idx].name = n.trim();
+        this.renderSheetTabs();
+    }
+    switchSheet(idx) {
+        this.activeSheetIdx = idx;
+        this.active = { r: 0, c: 0 };
+        this.renderGrid(); this.renderSheetTabs();
+        this.cellRef.textContent = 'A1';
+        this.formulaInput.value = this.getCell(0,0).formula || this.getCell(0,0).value || '';
     }
 
     setStatus(msg) {
@@ -1600,12 +1783,37 @@ class GridlyEditor {
         this._statusTimer = setTimeout(() => { this.statusEl.textContent = ''; }, 3500);
     }
 
+    renderSheetTabs() {
+        const strip = document.getElementById('sheetTabsStrip');
+        strip.innerHTML = '';
+        this.sheets.forEach((s, idx) => {
+            const t = document.createElement('div');
+            t.className = 'sheet-tab' + (idx === this.activeSheetIdx ? ' active' : '');
+            t.setAttribute('data-testid', 'gridly-sheet-tab-' + idx);
+            t.innerHTML = `<span>${this.app.escapeHtml(s.name)}</span>
+                <button class="sheet-tab-x" title="Delete sheet" aria-label="delete"><i class="fas fa-xmark"></i></button>`;
+            t.addEventListener('click', e => {
+                if (e.target.closest('.sheet-tab-x')) { this.deleteSheet(idx); return; }
+                this.switchSheet(idx);
+            });
+            t.addEventListener('dblclick', e => { if (!e.target.closest('.sheet-tab-x')) this.renameSheet(idx); });
+            strip.appendChild(t);
+        });
+        const add = document.createElement('div');
+        add.className = 'sheet-tab-add'; add.setAttribute('data-testid', 'gridly-add-sheet');
+        add.innerHTML = '<i class="fas fa-plus"></i>';
+        add.title = 'Add sheet';
+        add.addEventListener('click', () => this.addSheet());
+        strip.appendChild(add);
+    }
+
     renderToolbar() {
         const tb = this.toolbar; tb.innerHTML = '';
         const mkBtn = (icon, title, action, opts = {}) => {
             const b = document.createElement('button');
             b.className = 'tb-btn'; b.title = title;
             b.innerHTML = `<i class="fas ${icon}"></i>`;
+            b.addEventListener('mousedown', e => e.preventDefault());
             b.addEventListener('click', action);
             if (opts.testid) b.setAttribute('data-testid', opts.testid);
             return b;
@@ -1613,29 +1821,47 @@ class GridlyEditor {
         const sep = () => { const s = document.createElement('div'); s.className = 'tb-sep'; return s; };
 
         if (this.activeTab === 'cells') {
-            tb.appendChild(mkBtn('fa-bold', 'Bold', () => this._toggleActive('bold')));
+            tb.appendChild(mkBtn('fa-bold', 'Bold', () => this._toggleActive('bold'), {testid:'gridly-bold'}));
             tb.appendChild(mkBtn('fa-italic', 'Italic', () => this._toggleActive('italic')));
+            tb.appendChild(mkBtn('fa-underline', 'Underline', () => this._toggleActive('underline')));
+            tb.appendChild(sep());
+            // Font size
+            const sizeSel = document.createElement('select'); sizeSel.className = 'tb-select'; sizeSel.title = 'Font size';
+            [10,11,12,13,14,16,18,22,28].forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n + 'px'; sizeSel.appendChild(o); });
+            sizeSel.value = (this.getCell(this.active.r, this.active.c).fontSize) || 13;
+            sizeSel.addEventListener('change', () => this._setActive('fontSize', parseInt(sizeSel.value, 10)));
+            tb.appendChild(sizeSel);
             tb.appendChild(sep());
             tb.appendChild(mkBtn('fa-align-left', 'Left', () => this._setActive('align', 'left')));
             tb.appendChild(mkBtn('fa-align-center', 'Center', () => this._setActive('align', 'center')));
             tb.appendChild(mkBtn('fa-align-right', 'Right', () => this._setActive('align', 'right')));
             tb.appendChild(sep());
-            const fills = [['','None','#fff'],['yellow','Yellow','#FFF4CC'],['blue','Blue','#DFF1FF'],['green','Green','#DDF5E5']];
-            fills.forEach(([key,label,col]) => {
-                const b = document.createElement('button');
-                b.className = 'tb-btn'; b.title = 'Fill: '+label;
-                b.style.background = col; b.style.border = '1px solid var(--border)';
-                b.addEventListener('click', () => this._setActive('fill', key));
-                tb.appendChild(b);
-            });
+            // Text color
+            const fc = document.createElement('input');
+            fc.type = 'color'; fc.className = 'tb-btn tb-color'; fc.title = 'Text color'; fc.value = '#000000';
+            fc.addEventListener('input', () => this._setActive('color', fc.value));
+            tb.appendChild(fc);
+            // Background fill
+            const bg = document.createElement('input');
+            bg.type = 'color'; bg.className = 'tb-btn tb-color'; bg.title = 'Cell fill'; bg.value = '#ffffff';
+            bg.addEventListener('input', () => this._setActive('fillColor', bg.value));
+            tb.appendChild(bg);
+            tb.appendChild(mkBtn('fa-fill-drip', 'Clear fill', () => this._setActive('fillColor', null)));
+            tb.appendChild(sep());
+            // Hyperlink
+            tb.appendChild(mkBtn('fa-link', 'Make cell a hyperlink', () => {
+                const url = prompt('Link URL:', 'https://');
+                if (url) this._setActive('link', url);
+            }, {testid:'gridly-link'}));
+            tb.appendChild(mkBtn('fa-link-slash', 'Remove hyperlink', () => this._setActive('link', null)));
         } else if (this.activeTab === 'grid') {
-            tb.appendChild(mkBtn('fa-plus', 'Add row', () => { this.rows++; this.renderGrid(); }, {testid:'gridly-add-row'}));
-            tb.appendChild(mkBtn('fa-plus', 'Add column', () => { this.cols++; this.renderGrid(); }, {testid:'gridly-add-col'}));
+            tb.appendChild(mkBtn('fa-plus', 'Add row', () => { this.sheet.rows++; this.renderGrid(); }, {testid:'gridly-add-row'}));
+            tb.appendChild(mkBtn('fa-plus', 'Add column', () => { this.sheet.cols++; this.renderGrid(); }, {testid:'gridly-add-col'}));
             tb.appendChild(sep());
-            tb.appendChild(mkBtn('fa-minus', 'Remove last row', () => { if (this.rows > 1) { this.rows--; this.renderGrid(); } }));
-            tb.appendChild(mkBtn('fa-minus', 'Remove last column', () => { if (this.cols > 1) { this.cols--; this.renderGrid(); } }));
+            tb.appendChild(mkBtn('fa-minus', 'Remove last row', () => { if (this.sheet.rows > 1) { this.sheet.rows--; this.renderGrid(); } }));
+            tb.appendChild(mkBtn('fa-minus', 'Remove last column', () => { if (this.sheet.cols > 1) { this.sheet.cols--; this.renderGrid(); } }));
             tb.appendChild(sep());
-            tb.appendChild(mkBtn('fa-trash', 'Clear all cells', () => { if (confirm('Clear all cells?')) { this.cells = {}; this.renderGrid(); } }));
+            tb.appendChild(mkBtn('fa-trash', 'Clear all cells', () => { if (confirm('Clear all cells in this sheet?')) { this.sheet.cells = {}; this.renderGrid(); } }));
         } else if (this.activeTab === 'numbers') {
             tb.appendChild(mkBtn('fa-percent', 'Format as %', () => {
                 const {r,c} = this.active; const v = parseFloat(this.getCell(r,c).value);
@@ -1646,65 +1872,88 @@ class GridlyEditor {
                 if (!isNaN(v)) { this.setCell(r,c, '$' + v.toFixed(2)); this.renderGrid(); }
             }));
             tb.appendChild(sep());
-            tb.appendChild(mkBtn('fa-equals', 'Insert =SUM() (selected col)', () => {
-                const {r,c} = this.active;
-                // SUM column above
-                let sum = 0;
-                for (let i = 0; i < r; i++) { const v = parseFloat(this.getCell(i,c).value); if (!isNaN(v)) sum += v; }
-                this.setCell(r,c, sum); this.renderGrid();
-            }));
-            tb.appendChild(mkBtn('fa-chart-line', 'AVG of column', () => {
-                const {r,c} = this.active;
-                let sum = 0, n = 0;
-                for (let i = 0; i < r; i++) { const v = parseFloat(this.getCell(i,c).value); if (!isNaN(v)) { sum += v; n++; } }
-                if (n) this.setCell(r,c, +(sum/n).toFixed(2));
-                this.renderGrid();
-            }));
+            // Quick formula buttons that insert formulas
+            const fns = [['SUM','fa-sigma'], ['AVG','fa-chart-line'], ['MIN','fa-down-long'], ['MAX','fa-up-long'], ['COUNT','fa-hashtag']];
+            fns.forEach(([fn, icon]) => {
+                const b = document.createElement('button'); b.className = 'tb-btn';
+                b.innerHTML = `<i class="fas ${icon}"></i>`; b.title = `Insert =${fn}() of column above`;
+                b.addEventListener('click', () => {
+                    const {r,c} = this.active;
+                    if (r === 0) { this.app.showError('Need cells above to aggregate'); return; }
+                    const colL = GridlyEditor.colName(c);
+                    const formula = `=${fn}(${colL}1:${colL}${r})`;
+                    this.formulaInput.value = formula;
+                    this.setCell(r, c, formula);
+                    this._recomputeAllFormulas();
+                    this.renderGrid();
+                });
+                tb.appendChild(b);
+            });
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-rotate', 'Recompute all formulas', () => { this._recomputeAllFormulas(); this.renderGrid(); this.setStatus('Recomputed ✓'); }));
         }
     }
 
     _toggleActive(key) {
         const {r, c} = this.active;
-        const cell = this.cells[this.key(r,c)] || (this.cells[this.key(r,c)] = {});
+        const cell = this.sheet.cells[this.key(r,c)] || (this.sheet.cells[this.key(r,c)] = {});
         cell[key] = !cell[key];
         this.renderGrid();
     }
     _setActive(key, val) {
         const {r, c} = this.active;
-        const cell = this.cells[this.key(r,c)] || (this.cells[this.key(r,c)] = {});
-        cell[key] = val;
+        const cell = this.sheet.cells[this.key(r,c)] || (this.sheet.cells[this.key(r,c)] = {});
+        if (val === null) delete cell[key]; else cell[key] = val;
         this.renderGrid();
     }
 
     renderGrid() {
         const tbl = document.createElement('table'); tbl.className = 'sheet-table';
-        // Header row
         const thead = document.createElement('tr');
-        thead.appendChild(document.createElement('th')).className = 'row-header';
-        for (let c = 0; c < this.cols; c++) {
+        const th0 = document.createElement('th'); th0.className = 'row-header'; thead.appendChild(th0);
+        for (let c = 0; c < this.sheet.cols; c++) {
             const th = document.createElement('th'); th.textContent = GridlyEditor.colName(c); thead.appendChild(th);
         }
         tbl.appendChild(thead);
-        for (let r = 0; r < this.rows; r++) {
+        for (let r = 0; r < this.sheet.rows; r++) {
             const tr = document.createElement('tr');
             const rh = document.createElement('td'); rh.className = 'row-header'; rh.textContent = (r + 1); tr.appendChild(rh);
-            for (let c = 0; c < this.cols; c++) {
+            for (let c = 0; c < this.sheet.cols; c++) {
                 const td = document.createElement('td');
                 td.dataset.r = r; td.dataset.c = c;
                 const cell = this.getCell(r, c);
                 if (cell.bold) td.classList.add('cell-bold');
                 if (cell.italic) td.classList.add('cell-italic');
+                if (cell.underline) td.classList.add('cell-underline');
                 if (cell.align === 'center') td.classList.add('cell-center');
                 if (cell.align === 'right') td.classList.add('cell-right');
-                if (cell.fill === 'yellow') td.classList.add('cell-fill');
-                if (cell.fill === 'blue') td.classList.add('cell-fill-blue');
-                if (cell.fill === 'green') td.classList.add('cell-fill-green');
+                if (cell.fillColor) td.style.background = cell.fillColor;
+                if (cell.color) td.style.color = cell.color;
+                if (cell.fontSize) td.style.fontSize = cell.fontSize + 'px';
                 if (this.active.r === r && this.active.c === c) td.classList.add('active');
                 const input = document.createElement('input');
-                input.value = cell.value != null ? cell.value : '';
-                input.addEventListener('focus', () => this._setActiveCell(r, c));
-                input.addEventListener('input', () => this.setCell(r, c, input.value));
-                input.addEventListener('change', () => { this.setCell(r, c, input.value); this.setStatus('Edited ' + GridlyEditor.colName(c) + (r+1)); });
+                // Display computed value (not formula); show formula in the formula bar on focus
+                const display = (cell.formula != null) ? (cell.value != null ? cell.value : '') : (cell.value != null ? cell.value : '');
+                input.value = display;
+                if (cell.link) td.classList.add('cell-link');
+                input.addEventListener('focus', () => {
+                    this._setActiveCell(r, c);
+                    // Show formula (if any) in the input itself while editing
+                    if (cell.formula) input.value = cell.formula;
+                });
+                input.addEventListener('blur', () => {
+                    this.setCell(r, c, input.value);
+                    this._recomputeAllFormulas();
+                    // Show computed value on blur
+                    const c2 = this.getCell(r, c);
+                    input.value = c2.value != null ? c2.value : '';
+                    // also refresh other cells that may depend on this one
+                    this.renderGrid();
+                });
+                input.addEventListener('keydown', e => {
+                    if (e.key === 'Enter') { e.preventDefault(); input.blur(); this._focusCell(r + 1, c); }
+                    else if (e.key === 'Tab') { e.preventDefault(); input.blur(); this._focusCell(r, c + 1); }
+                });
                 td.appendChild(input);
                 tr.appendChild(td);
             }
@@ -1714,20 +1963,29 @@ class GridlyEditor {
         this.canvas.appendChild(tbl);
     }
 
+    _focusCell(r, c) {
+        if (r >= this.sheet.rows) return;
+        if (c >= this.sheet.cols) return;
+        const td = this.canvas.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
+        if (td) { const inp = td.querySelector('input'); inp && inp.focus(); }
+    }
+
     _setActiveCell(r, c) {
         this.canvas.querySelectorAll('td.active').forEach(t => t.classList.remove('active'));
         const td = this.canvas.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
         if (td) td.classList.add('active');
         this.active = { r, c };
         this.cellRef.textContent = GridlyEditor.colName(c) + (r + 1);
-        this.formulaInput.value = this.getCell(r, c).value || '';
+        const cell = this.getCell(r, c);
+        this.formulaInput.value = cell.formula || (cell.value != null ? cell.value : '');
     }
 
-    _collectRows() {
-        // Trim trailing empty rows/cols
+    _collectExportRows() {
+        // Trim trailing empty rows/cols, use computed values
         let maxR = -1, maxC = -1;
-        Object.entries(this.cells).forEach(([k, v]) => {
-            if (v.value == null || v.value === '') return;
+        Object.entries(this.sheet.cells).forEach(([k, v]) => {
+            const val = v.value;
+            if (val == null || val === '') return;
             const [r, c] = k.split(',').map(Number);
             if (r > maxR) maxR = r; if (c > maxC) maxC = c;
         });
@@ -1742,7 +2000,9 @@ class GridlyEditor {
 
     async saveDraft() {
         const title = this.titleInput.value.trim() || 'Untitled';
-        const content = JSON.stringify({ rows: this.rows, cols: this.cols, cells: this.cells });
+        // Recompute before saving so values are up-to-date
+        this.sheets.forEach((s, i) => { this.activeSheetIdx = i; this._recomputeAllFormulas(); });
+        const content = JSON.stringify({ sheets: this.sheets, activeSheetIdx: this.activeSheetIdx });
         try {
             let r, data;
             if (this.draftId) {
@@ -1767,9 +2027,18 @@ class GridlyEditor {
             this.titleInput.value = data.draft.title || 'Untitled';
             try {
                 const parsed = JSON.parse(data.draft.content || '{}');
-                this.rows = parsed.rows || 30; this.cols = parsed.cols || 12; this.cells = parsed.cells || {};
-            } catch (e) { this.cells = {}; }
-            this.renderGrid();
+                if (Array.isArray(parsed.sheets) && parsed.sheets.length) {
+                    this.sheets = parsed.sheets;
+                    this.activeSheetIdx = Math.min(parsed.activeSheetIdx || 0, this.sheets.length - 1);
+                } else {
+                    // Legacy single-sheet content
+                    this.sheets = [{ name: 'Sheet1', rows: parsed.rows || 30, cols: parsed.cols || 12, cells: parsed.cells || {} }];
+                    this.activeSheetIdx = 0;
+                }
+            } catch (e) { this.sheets = [this._blankSheet('Sheet1')]; }
+            this.sheets.forEach((s, i) => { this.activeSheetIdx = i; this._recomputeAllFormulas(); });
+            this.activeSheetIdx = 0;
+            this.renderGrid(); this.renderSheetTabs();
             this.setStatus('Loaded draft');
             document.querySelectorAll('#sheetDraftsList .conversation-item').forEach(el => el.classList.toggle('active', parseInt(el.dataset.draftid) === id));
         } catch (e) { this.app.showError('Open failed'); }
@@ -1777,19 +2046,20 @@ class GridlyEditor {
 
     async exportAs(fmt) {
         const title = this.titleInput.value.trim() || 'spreadsheet';
-        const rows = this._collectRows();
+        // Always export the currently active sheet
+        const rows = this._collectExportRows();
         this.setStatus(`Building ${fmt.toUpperCase()}…`);
         try {
             const r = await fetch('/api/editor/export/sheet', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ title, format: fmt, rows })
+                body: JSON.stringify({ title: `${title}_${this.sheet.name}`, format: fmt, rows })
             });
             if (!r.ok) { const err = await r.json().catch(()=>({})); throw new Error(err.error || 'HTTP '+r.status); }
             const blob = await r.blob();
             const url = URL.createObjectURL(blob);
-            const a = document.createElement('a'); a.href = url; a.download = `${title}.${fmt}`;
+            const a = document.createElement('a'); a.href = url; a.download = `${title}_${this.sheet.name}.${fmt}`;
             document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-            this.setStatus(`Downloaded ${title}.${fmt}`);
+            this.setStatus(`Downloaded ${a.download}`);
         } catch (e) { this.app.showError(e.message || 'Export failed'); }
     }
 }

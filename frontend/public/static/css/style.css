@@ -775,3 +775,39 @@ mark { background: var(--accent); color: var(--bg); padding: 1px 3px; border-rad
     .ed-tab { white-space: nowrap; }
     .editor-toolbar { padding: 6px 8px; }
 }
+
+/* Sheet tabs strip (bottom of Gridly) */
+.sheet-tabs-strip {
+    display: flex; gap: 4px; align-items: center;
+    padding: 6px 10px; background: var(--bg-2);
+    border-top: 1px solid var(--border-soft);
+    overflow-x: auto; min-height: 38px;
+}
+.sheet-tab {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--bg-3); color: var(--text-dim);
+    border: 1px solid var(--border); border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    padding: 6px 12px; font-size: 12px; cursor: pointer;
+    transition: all var(--transition);
+}
+.sheet-tab:hover { background: var(--panel-2); color: var(--text); }
+.sheet-tab.active { background: white; color: #111; border-color: var(--accent); }
+.sheet-tab.active .sheet-tab-x { color: #555; }
+.sheet-tab-x {
+    background: transparent; border: none; color: var(--text-mute);
+    border-radius: 4px; padding: 2px 4px; font-size: 10px; cursor: pointer;
+}
+.sheet-tab-x:hover { color: var(--danger); background: rgba(239,68,68,0.1); }
+.sheet-tab-add {
+    background: transparent; color: var(--text-dim); border: 1px dashed var(--border);
+    border-radius: 50%; width: 26px; height: 26px;
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: all var(--transition);
+    font-size: 11px;
+}
+.sheet-tab-add:hover { color: var(--accent); border-color: var(--accent); }
+
+/* Extra cell styles */
+.sheet-table td.cell-underline input { text-decoration: underline; }
+.sheet-table td.cell-link input { color: #0563C1; text-decoration: underline; }
