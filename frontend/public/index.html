@@ -100,13 +100,19 @@
 
             <div class="sidebar-nav">
                 <div class="nav-item-row active" id="navChat" data-testid="nav-chat">
-                    <i class="fas fa-comments"></i> <span>Chats</span>
+                    <i class="fas fa-comments"></i> <span>AI Chat</span>
                 </div>
                 <div class="nav-item-row" id="navAnalyzer" data-testid="nav-analyzer">
-                    <i class="fas fa-file-magnifying-glass"></i> <span>Document Analyzer</span>
+                    <i class="fas fa-magnifying-glass-chart"></i> <span>Document Analyzer</span>
                 </div>
                 <div class="nav-item-row" id="navMaker" data-testid="nav-maker">
                     <i class="fas fa-wand-magic-sparkles"></i> <span>Document Maker</span>
+                </div>
+                <div class="nav-item-row" id="navWriter" data-testid="nav-writer">
+                    <i class="fas fa-feather"></i> <span>Scribe (Text Editor)</span>
+                </div>
+                <div class="nav-item-row" id="navSheet" data-testid="nav-sheet">
+                    <i class="fas fa-table-cells"></i> <span>Gridly (Spreadsheet)</span>
                 </div>
             </div>
 
@@ -121,9 +127,19 @@
                 <div id="conversationsList" class="conversations-items" data-testid="conversations-list"></div>
 
                 <div class="sidebar-section-title mt-3">
-                    <span>Documents</span>
+                    <span>Analyzed Docs</span>
                 </div>
                 <div id="documentsList" class="conversations-items" data-testid="documents-list"></div>
+
+                <div class="sidebar-section-title mt-3">
+                    <span>Scribe Drafts</span>
+                </div>
+                <div id="textDraftsList" class="conversations-items" data-testid="text-drafts-list"></div>
+
+                <div class="sidebar-section-title mt-3">
+                    <span>Gridly Sheets</span>
+                </div>
+                <div id="sheetDraftsList" class="conversations-items" data-testid="sheet-drafts-list"></div>
             </div>
 
             <div class="sidebar-footer">
@@ -260,6 +276,71 @@
                         <button class="btn-primary-soft w-100 mt-3" id="generateDocBtn" data-testid="maker-generate-btn"><i class="fas fa-download me-2"></i>Generate & Download</button>
                         <div id="makerStatus" class="alert mt-3" style="display:none;"></div>
                     </div>
+                </div>
+            </section>
+
+            <!-- SCRIBE — Text Editor View -->
+            <section id="writerView" class="view-section" style="display:none;">
+                <div class="editor-shell">
+                    <div class="editor-topbar">
+                        <input type="text" id="writerTitle" class="editor-title" placeholder="Untitled document" value="Untitled" data-testid="scribe-title">
+                        <div class="editor-actions">
+                            <button class="btn-secondary-soft" id="writerNew" data-testid="scribe-new"><i class="fas fa-file-circle-plus me-2"></i>New</button>
+                            <button class="btn-secondary-soft" id="writerSave" data-testid="scribe-save"><i class="fas fa-bookmark me-2"></i>Save draft</button>
+                            <div class="dropdown d-inline-block">
+                                <button class="btn-primary-soft dropdown-toggle" data-bs-toggle="dropdown" data-testid="scribe-export-btn"><i class="fas fa-arrow-down-to-bracket me-2"></i>Export</button>
+                                <ul class="dropdown-menu dropdown-menu-end editor-export-menu">
+                                    <li><a class="dropdown-item" href="#" data-fmt="pdf" data-testid="scribe-export-pdf"><i class="fas fa-file-pdf me-2"></i>Download as PDF</a></li>
+                                    <li><a class="dropdown-item" href="#" data-fmt="docx" data-testid="scribe-export-docx"><i class="fas fa-file-word me-2"></i>Download as DOCX</a></li>
+                                    <li><a class="dropdown-item" href="#" data-fmt="doc"><i class="fas fa-file-word me-2"></i>Download as DOC</a></li>
+                                    <li><a class="dropdown-item" href="#" data-fmt="txt"><i class="fas fa-file-lines me-2"></i>Download as TXT</a></li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="editor-tabs">
+                        <button class="ed-tab active" data-tab="style"><i class="fas fa-palette me-1"></i>Style</button>
+                        <button class="ed-tab" data-tab="structure"><i class="fas fa-list-tree me-1"></i>Structure</button>
+                        <button class="ed-tab" data-tab="embed"><i class="fas fa-link-simple me-1"></i>Embed</button>
+                        <button class="ed-tab" data-tab="compose"><i class="fas fa-rotate-left me-1"></i>Compose</button>
+                    </div>
+                    <div class="editor-toolbar" id="writerToolbar"></div>
+                    <div id="writerCanvas" class="editor-canvas" contenteditable="true" spellcheck="true" data-testid="scribe-canvas"></div>
+                    <div class="editor-status" id="writerStatus"></div>
+                </div>
+            </section>
+
+            <!-- GRIDLY — Spreadsheet View -->
+            <section id="sheetView" class="view-section" style="display:none;">
+                <div class="editor-shell">
+                    <div class="editor-topbar">
+                        <input type="text" id="sheetTitle" class="editor-title" placeholder="Untitled sheet" value="Untitled" data-testid="gridly-title">
+                        <div class="editor-actions">
+                            <button class="btn-secondary-soft" id="sheetNew" data-testid="gridly-new"><i class="fas fa-file-circle-plus me-2"></i>New</button>
+                            <button class="btn-secondary-soft" id="sheetSave" data-testid="gridly-save"><i class="fas fa-bookmark me-2"></i>Save draft</button>
+                            <div class="dropdown d-inline-block">
+                                <button class="btn-primary-soft dropdown-toggle" data-bs-toggle="dropdown" data-testid="gridly-export-btn"><i class="fas fa-arrow-down-to-bracket me-2"></i>Export</button>
+                                <ul class="dropdown-menu dropdown-menu-end editor-export-menu">
+                                    <li><a class="dropdown-item" href="#" data-fmt="xlsx" data-testid="gridly-export-xlsx"><i class="fas fa-file-excel me-2"></i>Download as XLSX</a></li>
+                                    <li><a class="dropdown-item" href="#" data-fmt="csv" data-testid="gridly-export-csv"><i class="fas fa-file-csv me-2"></i>Download as CSV</a></li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="editor-tabs">
+                        <button class="ed-tab active" data-tab="cells"><i class="fas fa-paint-roller me-1"></i>Cells</button>
+                        <button class="ed-tab" data-tab="grid"><i class="fas fa-table me-1"></i>Grid</button>
+                        <button class="ed-tab" data-tab="numbers"><i class="fas fa-hashtag me-1"></i>Numbers</button>
+                    </div>
+                    <div class="editor-toolbar" id="sheetToolbar"></div>
+                    <div class="sheet-formula-bar">
+                        <span class="sheet-cell-ref" id="sheetCellRef">A1</span>
+                        <input type="text" id="sheetFormulaInput" placeholder="Type value or =SUM(A1:A5)…">
+                    </div>
+                    <div class="sheet-canvas-wrap">
+                        <div id="sheetCanvas" class="sheet-canvas" data-testid="gridly-canvas"></div>
+                    </div>
+                    <div class="editor-status" id="sheetStatus"></div>
                 </div>
             </section>
         </main>

@@ -92,6 +92,14 @@ class ChatApp {
             if (!this.isLoggedIn) { this.showError('Please login to use Document Maker'); this.authModal.show(); return; }
             this.showMakerView();
         });
+        document.getElementById('navWriter').addEventListener('click', () => {
+            if (!this.isLoggedIn) { this.showError('Please login to use Scribe'); this.authModal.show(); return; }
+            this.showWriterView();
+        });
+        document.getElementById('navSheet').addEventListener('click', () => {
+            if (!this.isLoggedIn) { this.showError('Please login to use Gridly'); this.authModal.show(); return; }
+            this.showSheetView();
+        });
 
         // Analyzer
         document.getElementById('docAnalyzerUploadForm').addEventListener('submit', e => { e.preventDefault(); this.handleAnalyzerUpload(); });
@@ -146,6 +154,8 @@ class ChatApp {
                 this.updateUIForLoggedIn();
                 await this.loadConversations();
                 this.loadDocuments();
+                this.loadDrafts('text');
+                this.loadDrafts('sheet');
                 // Show empty welcome by default; user types to auto-create
                 this.showChatView(true);
             } else {
@@ -298,20 +308,25 @@ class ChatApp {
         document.getElementById(id)?.classList.add('active');
     }
 
+    _hideAllViews() {
+        ['chatView', 'documentAnalyzerView', 'documentMakerView', 'writerView', 'sheetView'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.style.display = 'none';
+        });
+    }
+
     showChatView(keepWelcome) {
+        this._hideAllViews();
         this.chatView.style.display = 'flex';
-        this.analyzerView.style.display = 'none';
-        this.makerView.style.display = 'none';
         this.setActiveNav('navChat');
-        document.getElementById('headerTitle').textContent = this.currentConversationId ? 'Chat' : 'Briefly';
+        document.getElementById('headerTitle').textContent = this.currentConversationId ? 'AI Chat' : 'Briefly';
         if (keepWelcome && !this.currentConversationId) this.showWelcome();
         this.closeSidebar();
     }
 
     showAnalyzerView() {
-        this.chatView.style.display = 'none';
+        this._hideAllViews();
         this.analyzerView.style.display = 'flex';
-        this.makerView.style.display = 'none';
         this.setActiveNav('navAnalyzer');
         document.getElementById('headerTitle').textContent = 'Document Analyzer';
         this.showAnalyzerUpload();
@@ -319,8 +334,7 @@ class ChatApp {
     }
 
     async showMakerView() {
-        this.chatView.style.display = 'none';
-        this.analyzerView.style.display = 'none';
+        this._hideAllViews();
         this.makerView.style.display = 'flex';
         this.setActiveNav('navMaker');
         document.getElementById('headerTitle').textContent = 'Document Maker';
@@ -328,6 +342,26 @@ class ChatApp {
         if (!this.makerState.types || Object.keys(this.makerState.types).length === 0) await this.loadMakerConfig();
         this.renderMakerTypes();
         this.renderFormatPills();
+    }
+
+    showWriterView() {
+        this._hideAllViews();
+        document.getElementById('writerView').style.display = 'flex';
+        this.setActiveNav('navWriter');
+        document.getElementById('headerTitle').textContent = 'Scribe — Text Editor';
+        this.closeSidebar();
+        if (!this.scribe) this.scribe = new ScribeEditor(this);
+        this.scribe.init();
+    }
+
+    showSheetView() {
+        this._hideAllViews();
+        document.getElementById('sheetView').style.display = 'flex';
+        this.setActiveNav('navSheet');
+        document.getElementById('headerTitle').textContent = 'Gridly — Spreadsheet';
+        this.closeSidebar();
+        if (!this.gridly) this.gridly = new GridlyEditor(this);
+        this.gridly.init();
     }
 
     showWelcome() {
@@ -558,7 +592,7 @@ class ChatApp {
                 if (ev.event === 'meta') {
                     if (!this.currentConversationId && ev.data.conversation_id) {
                         this.currentConversationId = ev.data.conversation_id;
-                        document.getElementById('headerTitle').textContent = 'Chat';
+                        document.getElementById('headerTitle').textContent = 'AI Chat';
                         if (this.isLoggedIn) this.loadConversations();
                     }
                 } else if (ev.event === 'error') {
@@ -985,14 +1019,24 @@ class ChatApp {
         else if (t === 'resume') {
             c.innerHTML = `
                 <div class="maker-field-grid">
+                    <div class="maker-field full"><label>Template</label><select id="f-template">
+                        <option value="classic" selected>Classic — simple black text (default)</option>
+                        <option value="modern">Modern — centered header with divider</option>
+                        <option value="compact">Compact — uppercase headings, bullet body</option>
+                    </select></div>
                     <div class="maker-field full"><label>Full name</label><input id="f-full-name" placeholder="Jane Doe"></div>
+                    <div class="maker-field full"><label>Headline / Role</label><input id="f-headline" placeholder="Senior Engineer"></div>
                     <div class="maker-field"><label>Email</label><input id="f-email" placeholder="jane@example.com"></div>
                     <div class="maker-field"><label>Phone</label><input id="f-phone" placeholder="+1 555 0123"></div>
-                    <div class="maker-field full"><label>Location</label><input id="f-location" placeholder="San Francisco, CA"></div>
-                    <div class="maker-field full"><label>Professional summary</label><textarea id="f-summary" rows="3" placeholder="Senior engineer with 6+ years…"></textarea></div>
-                    <div class="maker-field full"><label>Experience (one entry per line)</label><textarea id="f-experience" rows="5" placeholder="2022–Present · Senior Engineer @ Acme — led X, built Y\n2019–2022 · Engineer @ Beta — shipped Z"></textarea></div>
+                    <div class="maker-field"><label>Location</label><input id="f-location" placeholder="San Francisco, CA"></div>
+                    <div class="maker-field"><label>Website</label><input id="f-website" placeholder="https://jane.dev"></div>
+                    <div class="maker-field full"><label>Profile (summary)</label><textarea id="f-summary" rows="3" placeholder="Senior engineer with 6+ years…"></textarea></div>
+                    <div class="maker-field full"><label>Work Experience (one entry per line)</label><textarea id="f-experience" rows="5" placeholder="2022–Present · Senior Engineer @ Acme — led X, built Y\n2019–2022 · Engineer @ Beta — shipped Z"></textarea></div>
                     <div class="maker-field full"><label>Education (one entry per line)</label><textarea id="f-education" rows="3" placeholder="2015–2019 · B.Sc. Computer Science · MIT"></textarea></div>
-                    <div class="maker-field full"><label>Skills (comma-separated)</label><textarea id="f-skills" rows="2" placeholder="Python, React, PostgreSQL, AWS"></textarea></div>
+                    <div class="maker-field full"><label>Technical Skills</label><textarea id="f-skills" rows="2" placeholder="Python, React, PostgreSQL, AWS"></textarea></div>
+                    <div class="maker-field full"><label>Projects (one per line)</label><textarea id="f-projects" rows="3" placeholder="Briefly AI — AI workspace with chat, doc analyzer & maker"></textarea></div>
+                    <div class="maker-field"><label>Hobbies</label><input id="f-hobbies" placeholder="Photography, hiking"></div>
+                    <div class="maker-field"><label>Languages Known</label><input id="f-languages" placeholder="English, Spanish"></div>
                 </div>
             `;
         }
@@ -1128,15 +1172,21 @@ class ChatApp {
         }
         if (t === 'resume') {
             return {
+                template: document.getElementById('f-template')?.value || 'classic',
                 title: document.getElementById('f-full-name')?.value || 'Resume',
                 full_name: document.getElementById('f-full-name')?.value || '',
+                headline: document.getElementById('f-headline')?.value || '',
                 email: document.getElementById('f-email')?.value || '',
                 phone: document.getElementById('f-phone')?.value || '',
                 location: document.getElementById('f-location')?.value || '',
+                website: document.getElementById('f-website')?.value || '',
                 summary: document.getElementById('f-summary')?.value || '',
                 experience: document.getElementById('f-experience')?.value || '',
                 education: document.getElementById('f-education')?.value || '',
                 skills: document.getElementById('f-skills')?.value || '',
+                projects: document.getElementById('f-projects')?.value || '',
+                hobbies: document.getElementById('f-hobbies')?.value || '',
+                languages: document.getElementById('f-languages')?.value || '',
             };
         }
         // Generic
@@ -1209,3 +1259,537 @@ document.addEventListener('DOMContentLoaded', () => {
     window.chatApp = new ChatApp();
     console.log('Briefly initialised');
 });
+
+// ============================================================
+// Drafts list (Scribe + Gridly) — attached to ChatApp prototype
+// ============================================================
+ChatApp.prototype.loadDrafts = async function(kind) {
+    if (!this.isLoggedIn) return;
+    try {
+        const r = await fetch(`/api/editor/drafts?kind=${kind}`);
+        const data = await r.json();
+        if (data.success) this.displayDrafts(kind, data.drafts);
+    } catch (e) { console.error('load drafts', kind, e); }
+};
+
+ChatApp.prototype.displayDrafts = function(kind, list) {
+    const wrapId = kind === 'text' ? 'textDraftsList' : 'sheetDraftsList';
+    const wrap = document.getElementById(wrapId);
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    if (!list.length) {
+        wrap.innerHTML = `<div class="muted text-center p-2" style="font-size:12px;">No ${kind === 'text' ? 'Scribe drafts' : 'sheets'} yet</div>`;
+        return;
+    }
+    const icon = kind === 'text' ? 'fa-feather' : 'fa-table-cells';
+    list.forEach(d => {
+        const el = document.createElement('div');
+        el.className = 'conversation-item';
+        el.dataset.draftid = d.id;
+        const upd = d.updated_at ? new Date(d.updated_at.replace(' ', 'T') + 'Z').toLocaleString() : '';
+        el.innerHTML = `
+            <div class="conversation-title"><i class="fas ${icon} me-1" style="color:var(--accent);"></i>${this.escapeHtml(d.title)}</div>
+            <div class="conversation-date">${upd}</div>
+            <button class="conversation-delete" aria-label="Delete"><i class="fas fa-trash"></i></button>
+        `;
+        el.addEventListener('click', e => {
+            if (e.target.closest('.conversation-delete')) return;
+            if (kind === 'text') {
+                this.showWriterView();
+                this.scribe.openDraft(d.id);
+            } else {
+                this.showSheetView();
+                this.gridly.openDraft(d.id);
+            }
+        });
+        el.querySelector('.conversation-delete').addEventListener('click', async e => {
+            e.stopPropagation();
+            if (!confirm('Delete this draft?')) return;
+            const r = await fetch(`/api/editor/drafts/${d.id}/delete`, { method: 'POST' });
+            const data = await r.json();
+            if (data.success) this.loadDrafts(kind);
+        });
+        wrap.appendChild(el);
+    });
+};
+
+// ============================================================
+// ScribeEditor — rich text editor (contenteditable + execCommand)
+// ============================================================
+class ScribeEditor {
+    constructor(app) {
+        this.app = app;
+        this.draftId = null;
+        this.canvas = document.getElementById('writerCanvas');
+        this.titleInput = document.getElementById('writerTitle');
+        this.toolbar = document.getElementById('writerToolbar');
+        this.tabs = document.querySelectorAll('#writerView .ed-tab');
+        this.statusEl = document.getElementById('writerStatus');
+        this.activeTab = 'style';
+        this._bound = false;
+    }
+
+    init() {
+        if (this._bound) return;
+        this._bound = true;
+        this.tabs.forEach(t => t.addEventListener('click', () => {
+            this.tabs.forEach(x => x.classList.remove('active'));
+            t.classList.add('active');
+            this.activeTab = t.dataset.tab;
+            this.renderToolbar();
+        }));
+        document.getElementById('writerNew').addEventListener('click', () => this.newDoc());
+        document.getElementById('writerSave').addEventListener('click', () => this.saveDraft());
+        document.querySelectorAll('#writerView .editor-export-menu a').forEach(a => {
+            a.addEventListener('click', e => { e.preventDefault(); this.exportAs(a.dataset.fmt); });
+        });
+        this.canvas.addEventListener('input', () => this.setStatus('Editing… (unsaved)'));
+        this.renderToolbar();
+        if (!this.canvas.innerHTML.trim()) {
+            this.canvas.innerHTML = '<h1>Untitled</h1><p>Start writing here…</p>';
+        }
+    }
+
+    newDoc() {
+        this.draftId = null;
+        this.titleInput.value = 'Untitled';
+        this.canvas.innerHTML = '<h1>Untitled</h1><p>Start writing here…</p>';
+        this.setStatus('New blank document');
+    }
+
+    setStatus(msg) {
+        this.statusEl.textContent = msg;
+        if (this._statusTimer) clearTimeout(this._statusTimer);
+        this._statusTimer = setTimeout(() => { this.statusEl.textContent = ''; }, 3500);
+    }
+
+    cmd(name, value = null) {
+        this.canvas.focus();
+        try { document.execCommand(name, false, value); } catch (e) {}
+    }
+
+    renderToolbar() {
+        const tb = this.toolbar;
+        tb.innerHTML = '';
+        const mkBtn = (icon, title, action, opts = {}) => {
+            const b = document.createElement('button');
+            b.className = 'tb-btn';
+            b.title = title;
+            b.innerHTML = `<i class="fas ${icon}"></i>`;
+            b.addEventListener('mousedown', e => e.preventDefault());
+            b.addEventListener('click', action);
+            if (opts.testid) b.setAttribute('data-testid', opts.testid);
+            return b;
+        };
+        const sep = () => { const s = document.createElement('div'); s.className = 'tb-sep'; return s; };
+
+        if (this.activeTab === 'style') {
+            tb.appendChild(mkBtn('fa-bold', 'Bold (Ctrl+B)', () => this.cmd('bold'), {testid:'scribe-bold'}));
+            tb.appendChild(mkBtn('fa-italic', 'Italic', () => this.cmd('italic'), {testid:'scribe-italic'}));
+            tb.appendChild(mkBtn('fa-underline', 'Underline', () => this.cmd('underline')));
+            tb.appendChild(mkBtn('fa-strikethrough', 'Strikethrough', () => this.cmd('strikeThrough')));
+            tb.appendChild(sep());
+            const fontSel = document.createElement('select');
+            fontSel.className = 'tb-select';
+            ['Calibri','Arial','Georgia','Times New Roman','Courier New','Verdana'].forEach(f => {
+                const o = document.createElement('option'); o.value = f; o.textContent = f; fontSel.appendChild(o);
+            });
+            fontSel.addEventListener('change', () => this.cmd('fontName', fontSel.value));
+            tb.appendChild(fontSel);
+            const sizeSel = document.createElement('select');
+            sizeSel.className = 'tb-select';
+            ['1','2','3','4','5','6','7'].forEach(s => {
+                const o = document.createElement('option'); o.value = s; o.textContent = ['8','10','12','14','18','24','36'][s-1] + 'px'; sizeSel.appendChild(o);
+            });
+            sizeSel.value = '3';
+            sizeSel.addEventListener('change', () => this.cmd('fontSize', sizeSel.value));
+            tb.appendChild(sizeSel);
+            tb.appendChild(sep());
+            const color = document.createElement('input');
+            color.type = 'color'; color.className = 'tb-btn tb-color'; color.title = 'Text color'; color.value = '#000000';
+            color.addEventListener('input', () => this.cmd('foreColor', color.value));
+            tb.appendChild(color);
+            const bg = document.createElement('input');
+            bg.type = 'color'; bg.className = 'tb-btn tb-color'; bg.title = 'Highlight color'; bg.value = '#FFFF00';
+            bg.addEventListener('input', () => this.cmd('hiliteColor', bg.value));
+            tb.appendChild(bg);
+        } else if (this.activeTab === 'structure') {
+            const h = (lvl, label) => {
+                const b = mkBtn('fa-heading', label, () => this.cmd('formatBlock', '<h'+lvl+'>'));
+                b.innerHTML = '<span style="font-weight:700;">H'+lvl+'</span>';
+                return b;
+            };
+            tb.appendChild(h(1, 'Heading 1'));
+            tb.appendChild(h(2, 'Heading 2'));
+            tb.appendChild(h(3, 'Heading 3'));
+            const pBtn = mkBtn('fa-paragraph', 'Paragraph', () => this.cmd('formatBlock', '<p>'));
+            tb.appendChild(pBtn);
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-list-ul', 'Bullet list', () => this.cmd('insertUnorderedList')));
+            tb.appendChild(mkBtn('fa-list-ol', 'Numbered list', () => this.cmd('insertOrderedList')));
+            tb.appendChild(mkBtn('fa-indent', 'Indent', () => this.cmd('indent')));
+            tb.appendChild(mkBtn('fa-outdent', 'Outdent', () => this.cmd('outdent')));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-align-left', 'Align left', () => this.cmd('justifyLeft')));
+            tb.appendChild(mkBtn('fa-align-center', 'Align center', () => this.cmd('justifyCenter')));
+            tb.appendChild(mkBtn('fa-align-right', 'Align right', () => this.cmd('justifyRight')));
+            tb.appendChild(mkBtn('fa-align-justify', 'Justify', () => this.cmd('justifyFull')));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-quote-left', 'Blockquote', () => this.cmd('formatBlock', '<blockquote>')));
+        } else if (this.activeTab === 'embed') {
+            tb.appendChild(mkBtn('fa-link', 'Insert link', () => {
+                const url = prompt('URL:', 'https://'); if (url) this.cmd('createLink', url);
+            }, {testid:'scribe-link'}));
+            tb.appendChild(mkBtn('fa-link-slash', 'Unlink', () => this.cmd('unlink')));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-table', 'Insert 2x2 table', () => {
+                const html = '<table border="1" style="border-collapse:collapse;width:100%;"><tr><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td></tr></table><p></p>';
+                this.cmd('insertHTML', html);
+            }));
+            tb.appendChild(mkBtn('fa-image', 'Insert image (URL)', () => {
+                const url = prompt('Image URL:'); if (url) this.cmd('insertImage', url);
+            }));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-minus', 'Horizontal rule', () => this.cmd('insertHorizontalRule')));
+        } else if (this.activeTab === 'compose') {
+            tb.appendChild(mkBtn('fa-rotate-left', 'Undo (Ctrl+Z)', () => this.cmd('undo')));
+            tb.appendChild(mkBtn('fa-rotate-right', 'Redo (Ctrl+Y)', () => this.cmd('redo')));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-eraser', 'Remove formatting', () => this.cmd('removeFormat')));
+            tb.appendChild(mkBtn('fa-broom', 'Clear all', () => {
+                if (confirm('Clear all content?')) this.canvas.innerHTML = '';
+            }));
+        }
+    }
+
+    async saveDraft() {
+        const title = this.titleInput.value.trim() || 'Untitled';
+        const content = this.canvas.innerHTML;
+        try {
+            let r, data;
+            if (this.draftId) {
+                r = await fetch(`/api/editor/drafts/${this.draftId}`, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ title, content }) });
+                data = await r.json();
+            } else {
+                r = await fetch('/api/editor/drafts', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind: 'text', title, content }) });
+                data = await r.json();
+                if (data.success) this.draftId = data.id;
+            }
+            if (data.success) {
+                this.setStatus('Draft saved ✓');
+                this.app.loadDrafts('text');
+            } else this.app.showError(data.error || 'Save failed');
+        } catch (e) { this.app.showError('Save failed'); }
+    }
+
+    async openDraft(id) {
+        try {
+            const r = await fetch('/api/editor/drafts/' + id);
+            const data = await r.json();
+            if (!data.success) return this.app.showError(data.error || 'Open failed');
+            this.draftId = data.draft.id;
+            this.titleInput.value = data.draft.title || 'Untitled';
+            this.canvas.innerHTML = data.draft.content || '';
+            this.setStatus('Loaded draft');
+            document.querySelectorAll('#textDraftsList .conversation-item').forEach(el => el.classList.toggle('active', parseInt(el.dataset.draftid) === id));
+        } catch (e) { this.app.showError('Open failed'); }
+    }
+
+    async exportAs(fmt) {
+        const title = this.titleInput.value.trim() || 'document';
+        const html = this.canvas.innerHTML;
+        this.setStatus(`Building ${fmt.toUpperCase()}…`);
+        try {
+            const r = await fetch('/api/editor/export/text', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title, format: fmt, html })
+            });
+            if (!r.ok) { const err = await r.json().catch(()=>({})); throw new Error(err.error || 'HTTP '+r.status); }
+            const blob = await r.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = `${title}.${fmt}`;
+            document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+            this.setStatus(`Downloaded ${title}.${fmt}`);
+        } catch (e) { this.app.showError(e.message || 'Export failed'); }
+    }
+}
+
+// ============================================================
+// GridlyEditor — spreadsheet editor
+// ============================================================
+class GridlyEditor {
+    constructor(app) {
+        this.app = app;
+        this.draftId = null;
+        this.rows = 30; this.cols = 12;
+        this.cells = {}; // {"R,C": {value, bold, italic, align, fill}}
+        this.active = { r: 0, c: 0 };
+        this.canvas = document.getElementById('sheetCanvas');
+        this.titleInput = document.getElementById('sheetTitle');
+        this.toolbar = document.getElementById('sheetToolbar');
+        this.tabs = document.querySelectorAll('#sheetView .ed-tab');
+        this.statusEl = document.getElementById('sheetStatus');
+        this.cellRef = document.getElementById('sheetCellRef');
+        this.formulaInput = document.getElementById('sheetFormulaInput');
+        this.activeTab = 'cells';
+        this._bound = false;
+    }
+
+    init() {
+        if (!this._bound) {
+            this._bound = true;
+            this.tabs.forEach(t => t.addEventListener('click', () => {
+                this.tabs.forEach(x => x.classList.remove('active'));
+                t.classList.add('active');
+                this.activeTab = t.dataset.tab;
+                this.renderToolbar();
+            }));
+            document.getElementById('sheetNew').addEventListener('click', () => this.newSheet());
+            document.getElementById('sheetSave').addEventListener('click', () => this.saveDraft());
+            document.querySelectorAll('#sheetView .editor-export-menu a').forEach(a => {
+                a.addEventListener('click', e => { e.preventDefault(); this.exportAs(a.dataset.fmt); });
+            });
+            this.formulaInput.addEventListener('input', () => this._setActiveValue(this.formulaInput.value));
+        }
+        if (!Object.keys(this.cells).length) {
+            // Seed with a sample
+            this.setCell(0,0,'Item'); this.setCell(0,1,'Qty'); this.setCell(0,2,'Price'); this.setCell(0,3,'Total');
+            ['Apple','Bread','Milk'].forEach((n,i)=>{ this.setCell(i+1,0,n); this.setCell(i+1,1,(i+1)); this.setCell(i+1,2,(i+1)*3); });
+            this._setCellAttrs(0,0,{bold:true}); this._setCellAttrs(0,1,{bold:true,align:'center'});
+            this._setCellAttrs(0,2,{bold:true,align:'right'}); this._setCellAttrs(0,3,{bold:true,align:'right'});
+        }
+        this.renderToolbar();
+        this.renderGrid();
+    }
+
+    static colName(c) {
+        let s = ''; c = c + 1;
+        while (c > 0) { const r = (c - 1) % 26; s = String.fromCharCode(65 + r) + s; c = Math.floor((c - 1)/26); }
+        return s;
+    }
+
+    key(r, c) { return r + ',' + c; }
+    getCell(r, c) { return this.cells[this.key(r, c)] || {}; }
+    setCell(r, c, value) {
+        const k = this.key(r, c);
+        if (!this.cells[k]) this.cells[k] = {};
+        this.cells[k].value = value;
+    }
+    _setCellAttrs(r, c, attrs) {
+        const k = this.key(r, c);
+        if (!this.cells[k]) this.cells[k] = {};
+        Object.assign(this.cells[k], attrs);
+    }
+    _setActiveValue(v) {
+        const {r, c} = this.active;
+        this.setCell(r, c, v);
+        const td = this.canvas.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
+        if (td) td.querySelector('input').value = v;
+    }
+
+    newSheet() {
+        if (!confirm('Discard current sheet?')) return;
+        this.draftId = null; this.titleInput.value = 'Untitled'; this.cells = {};
+        this.init();
+        this.setStatus('New blank sheet');
+    }
+
+    setStatus(msg) {
+        this.statusEl.textContent = msg;
+        if (this._statusTimer) clearTimeout(this._statusTimer);
+        this._statusTimer = setTimeout(() => { this.statusEl.textContent = ''; }, 3500);
+    }
+
+    renderToolbar() {
+        const tb = this.toolbar; tb.innerHTML = '';
+        const mkBtn = (icon, title, action, opts = {}) => {
+            const b = document.createElement('button');
+            b.className = 'tb-btn'; b.title = title;
+            b.innerHTML = `<i class="fas ${icon}"></i>`;
+            b.addEventListener('click', action);
+            if (opts.testid) b.setAttribute('data-testid', opts.testid);
+            return b;
+        };
+        const sep = () => { const s = document.createElement('div'); s.className = 'tb-sep'; return s; };
+
+        if (this.activeTab === 'cells') {
+            tb.appendChild(mkBtn('fa-bold', 'Bold', () => this._toggleActive('bold')));
+            tb.appendChild(mkBtn('fa-italic', 'Italic', () => this._toggleActive('italic')));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-align-left', 'Left', () => this._setActive('align', 'left')));
+            tb.appendChild(mkBtn('fa-align-center', 'Center', () => this._setActive('align', 'center')));
+            tb.appendChild(mkBtn('fa-align-right', 'Right', () => this._setActive('align', 'right')));
+            tb.appendChild(sep());
+            const fills = [['','None','#fff'],['yellow','Yellow','#FFF4CC'],['blue','Blue','#DFF1FF'],['green','Green','#DDF5E5']];
+            fills.forEach(([key,label,col]) => {
+                const b = document.createElement('button');
+                b.className = 'tb-btn'; b.title = 'Fill: '+label;
+                b.style.background = col; b.style.border = '1px solid var(--border)';
+                b.addEventListener('click', () => this._setActive('fill', key));
+                tb.appendChild(b);
+            });
+        } else if (this.activeTab === 'grid') {
+            tb.appendChild(mkBtn('fa-plus', 'Add row', () => { this.rows++; this.renderGrid(); }, {testid:'gridly-add-row'}));
+            tb.appendChild(mkBtn('fa-plus', 'Add column', () => { this.cols++; this.renderGrid(); }, {testid:'gridly-add-col'}));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-minus', 'Remove last row', () => { if (this.rows > 1) { this.rows--; this.renderGrid(); } }));
+            tb.appendChild(mkBtn('fa-minus', 'Remove last column', () => { if (this.cols > 1) { this.cols--; this.renderGrid(); } }));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-trash', 'Clear all cells', () => { if (confirm('Clear all cells?')) { this.cells = {}; this.renderGrid(); } }));
+        } else if (this.activeTab === 'numbers') {
+            tb.appendChild(mkBtn('fa-percent', 'Format as %', () => {
+                const {r,c} = this.active; const v = parseFloat(this.getCell(r,c).value);
+                if (!isNaN(v)) { this.setCell(r,c, (v*100).toFixed(0) + '%'); this.renderGrid(); }
+            }));
+            tb.appendChild(mkBtn('fa-dollar-sign', 'Format as currency', () => {
+                const {r,c} = this.active; const v = parseFloat(this.getCell(r,c).value);
+                if (!isNaN(v)) { this.setCell(r,c, '$' + v.toFixed(2)); this.renderGrid(); }
+            }));
+            tb.appendChild(sep());
+            tb.appendChild(mkBtn('fa-equals', 'Insert =SUM() (selected col)', () => {
+                const {r,c} = this.active;
+                // SUM column above
+                let sum = 0;
+                for (let i = 0; i < r; i++) { const v = parseFloat(this.getCell(i,c).value); if (!isNaN(v)) sum += v; }
+                this.setCell(r,c, sum); this.renderGrid();
+            }));
+            tb.appendChild(mkBtn('fa-chart-line', 'AVG of column', () => {
+                const {r,c} = this.active;
+                let sum = 0, n = 0;
+                for (let i = 0; i < r; i++) { const v = parseFloat(this.getCell(i,c).value); if (!isNaN(v)) { sum += v; n++; } }
+                if (n) this.setCell(r,c, +(sum/n).toFixed(2));
+                this.renderGrid();
+            }));
+        }
+    }
+
+    _toggleActive(key) {
+        const {r, c} = this.active;
+        const cell = this.cells[this.key(r,c)] || (this.cells[this.key(r,c)] = {});
+        cell[key] = !cell[key];
+        this.renderGrid();
+    }
+    _setActive(key, val) {
+        const {r, c} = this.active;
+        const cell = this.cells[this.key(r,c)] || (this.cells[this.key(r,c)] = {});
+        cell[key] = val;
+        this.renderGrid();
+    }
+
+    renderGrid() {
+        const tbl = document.createElement('table'); tbl.className = 'sheet-table';
+        // Header row
+        const thead = document.createElement('tr');
+        thead.appendChild(document.createElement('th')).className = 'row-header';
+        for (let c = 0; c < this.cols; c++) {
+            const th = document.createElement('th'); th.textContent = GridlyEditor.colName(c); thead.appendChild(th);
+        }
+        tbl.appendChild(thead);
+        for (let r = 0; r < this.rows; r++) {
+            const tr = document.createElement('tr');
+            const rh = document.createElement('td'); rh.className = 'row-header'; rh.textContent = (r + 1); tr.appendChild(rh);
+            for (let c = 0; c < this.cols; c++) {
+                const td = document.createElement('td');
+                td.dataset.r = r; td.dataset.c = c;
+                const cell = this.getCell(r, c);
+                if (cell.bold) td.classList.add('cell-bold');
+                if (cell.italic) td.classList.add('cell-italic');
+                if (cell.align === 'center') td.classList.add('cell-center');
+                if (cell.align === 'right') td.classList.add('cell-right');
+                if (cell.fill === 'yellow') td.classList.add('cell-fill');
+                if (cell.fill === 'blue') td.classList.add('cell-fill-blue');
+                if (cell.fill === 'green') td.classList.add('cell-fill-green');
+                if (this.active.r === r && this.active.c === c) td.classList.add('active');
+                const input = document.createElement('input');
+                input.value = cell.value != null ? cell.value : '';
+                input.addEventListener('focus', () => this._setActiveCell(r, c));
+                input.addEventListener('input', () => this.setCell(r, c, input.value));
+                input.addEventListener('change', () => { this.setCell(r, c, input.value); this.setStatus('Edited ' + GridlyEditor.colName(c) + (r+1)); });
+                td.appendChild(input);
+                tr.appendChild(td);
+            }
+            tbl.appendChild(tr);
+        }
+        this.canvas.innerHTML = '';
+        this.canvas.appendChild(tbl);
+    }
+
+    _setActiveCell(r, c) {
+        this.canvas.querySelectorAll('td.active').forEach(t => t.classList.remove('active'));
+        const td = this.canvas.querySelector(`td[data-r="${r}"][data-c="${c}"]`);
+        if (td) td.classList.add('active');
+        this.active = { r, c };
+        this.cellRef.textContent = GridlyEditor.colName(c) + (r + 1);
+        this.formulaInput.value = this.getCell(r, c).value || '';
+    }
+
+    _collectRows() {
+        // Trim trailing empty rows/cols
+        let maxR = -1, maxC = -1;
+        Object.entries(this.cells).forEach(([k, v]) => {
+            if (v.value == null || v.value === '') return;
+            const [r, c] = k.split(',').map(Number);
+            if (r > maxR) maxR = r; if (c > maxC) maxC = c;
+        });
+        const out = [];
+        for (let r = 0; r <= maxR; r++) {
+            const row = [];
+            for (let c = 0; c <= maxC; c++) row.push(this.getCell(r, c).value ?? '');
+            out.push(row);
+        }
+        return out;
+    }
+
+    async saveDraft() {
+        const title = this.titleInput.value.trim() || 'Untitled';
+        const content = JSON.stringify({ rows: this.rows, cols: this.cols, cells: this.cells });
+        try {
+            let r, data;
+            if (this.draftId) {
+                r = await fetch(`/api/editor/drafts/${this.draftId}`, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ title, content }) });
+                data = await r.json();
+            } else {
+                r = await fetch('/api/editor/drafts', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind: 'sheet', title, content }) });
+                data = await r.json();
+                if (data.success) this.draftId = data.id;
+            }
+            if (data.success) { this.setStatus('Draft saved ✓'); this.app.loadDrafts('sheet'); }
+            else this.app.showError(data.error || 'Save failed');
+        } catch (e) { this.app.showError('Save failed'); }
+    }
+
+    async openDraft(id) {
+        try {
+            const r = await fetch('/api/editor/drafts/' + id);
+            const data = await r.json();
+            if (!data.success) return this.app.showError(data.error || 'Open failed');
+            this.draftId = data.draft.id;
+            this.titleInput.value = data.draft.title || 'Untitled';
+            try {
+                const parsed = JSON.parse(data.draft.content || '{}');
+                this.rows = parsed.rows || 30; this.cols = parsed.cols || 12; this.cells = parsed.cells || {};
+            } catch (e) { this.cells = {}; }
+            this.renderGrid();
+            this.setStatus('Loaded draft');
+            document.querySelectorAll('#sheetDraftsList .conversation-item').forEach(el => el.classList.toggle('active', parseInt(el.dataset.draftid) === id));
+        } catch (e) { this.app.showError('Open failed'); }
+    }
+
+    async exportAs(fmt) {
+        const title = this.titleInput.value.trim() || 'spreadsheet';
+        const rows = this._collectRows();
+        this.setStatus(`Building ${fmt.toUpperCase()}…`);
+        try {
+            const r = await fetch('/api/editor/export/sheet', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title, format: fmt, rows })
+            });
+            if (!r.ok) { const err = await r.json().catch(()=>({})); throw new Error(err.error || 'HTTP '+r.status); }
+            const blob = await r.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a'); a.href = url; a.download = `${title}.${fmt}`;
+            document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+            this.setStatus(`Downloaded ${title}.${fmt}`);
+        } catch (e) { this.app.showError(e.message || 'Export failed'); }
+    }
+}

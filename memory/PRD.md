@@ -1,58 +1,66 @@
 # Briefly — Product Requirements (Living)
 
 ## Original Problem Statement
-User shared a Flask AI chat application (`Briefly`) with auth, conversations, Gemini-powered chat with RAG, and a Document Analyzer. Requested:
-1. Make UI more modern.
-2. Mobile responsive.
-3. Auto-create conversation when user sends first message after login.
-4. Fix Document Analyzer search highlight (raw `<span>` tags were showing as text instead of being rendered).
-5. NEW feature: **Document Maker** — generate real downloadable files (docx, xlsx, pdf, pptx, txt, md) for: bill/invoice, resume, project architecture, school/college project, thesis, etc. Use Python libraries (no LLM round-trip for the file build itself).
-
-### Follow-up requests (Jan 2026):
-6. Stream Gemini responses via SSE; full markdown rendering on assistant bubbles.
-7. Chat bubble redesign: user messages on the right (with their name + avatar + timestamp), AI on the left (with "AI" label + avatar + timestamp).
-8. Date dividers in the middle of the chat: "Today" / "Yesterday" / "Day before yesterday" / weekday / formatted date.
-9. Drag-and-drop file upload on the Document Analyzer.
-10. Persistent Document Analyzer history (saved documents in the sidebar; clicking opens without re-uploading).
+User shared a Flask AI chat application (`Briefly`) with auth, conversations, Gemini-powered chat with RAG, and a Document Analyzer. Requested progressively:
+1. Modern UI + mobile responsive + auto-create conversation + fix search highlight.
+2. New Document Maker (real downloadable docx/xlsx/pdf/pptx/txt/md using Python libs).
+3. SSE streaming + full markdown rendering + new chat bubble layout (right-aligned user, left-aligned AI, names + timestamps + date dividers) + drag-and-drop on the Analyzer + persistent Analyzer history.
+4. (This iteration) Multi-template resume (default = simple, black text, only hyperlinks colored); icon for Document Analyzer; rename "Chats" → "AI Chat"; **NEW: Scribe (Word-like text editor)** and **Gridly (Excel-like spreadsheet)** under Document Maker concept — both with renamed menu tabs, save-as-draft persistence, history list, edit/delete, and exports (Scribe → PDF/DOCX/DOC/TXT; Gridly → XLSX/CSV).
 
 ## Architecture
-- **Backend (`/app/backend`, port 8001)** — Flask app (`app_flask.py`) wrapped as ASGI via `a2wsgi` and served by `uvicorn server:app` (supervisor). SQLite storage in `src/chat_app.db`.
-- **Frontend (`/app/frontend`, port 3000)** — Static HTML/CSS/JS served by `serve` (Node). Calls `/api/*` which is routed to Flask by the Kubernetes ingress. No build step.
-- **LLM** — Google Gemini (`gemini-2.5-flash`) via `google-genai`. Streaming via `client.models.generate_content_stream(...)`.
+- **Backend (`/app/backend`, port 8001)** — Flask wrapped as ASGI via `a2wsgi`, served by `uvicorn server:app`. SQLite at `src/chat_app.db`.
+- **Frontend (`/app/frontend`, port 3000)** — Static HTML/CSS/JS served by `serve` (Node). All API calls go to `/api/*` via ingress.
+- **LLM** — Google Gemini (`gemini-2.5-flash`) via `google-genai`. Streaming via `generate_content_stream`.
+
+## Tables (SQLite)
+- `users`, `conversations`, `messages` (original)
+- `analyzed_documents` (added) — Document Analyzer history
+- `editor_drafts` (added) — Scribe + Gridly drafts, columns `(id, user_id, kind, title, content, created_at, updated_at)`
+
+## Endpoints
+- Auth & profile (`/api/login`, `/api/register`, `/api/logout`, `/api/user`, `/api/profile/*`)
+- Conversations (`/api/conversations*`) and **SSE chat** (`/api/chat/stream`)
+- Document Analyzer: `/api/upload-document`, `/api/document-chat`, `/api/documents` (list/get/delete)
+- Document Maker: `/api/document-maker/types`, `/api/document-maker/generate` (11 types × 6 formats)
+- **Scribe + Gridly drafts**: `/api/editor/drafts` (GET list, POST create), `/api/editor/drafts/<id>` (GET/PUT), `/api/editor/drafts/<id>/delete`
+- **Scribe export**: `POST /api/editor/export/text` → `pdf` | `docx` | `doc` | `txt`
+- **Gridly export**: `POST /api/editor/export/sheet` → `xlsx` | `csv`
 
 ## Implemented (Jan 2026)
-- Modernised UI: dark theme + emerald accent + Fraunces (display) / Manrope (sans) / JetBrains Mono fonts. Glow welcome, pill buttons, animated composer, chip prompts.
-- Mobile responsive: collapsible sidebar with backdrop, grid reflow, tighter spacing.
-- Auto-create conversation on first message.
-- Search highlight rebuilt using DOM text-node walking (no more visible `<span>` text).
-- **Document Maker**: 11 doc types × 6 formats (`docx`, `pdf`, `xlsx`, `pptx`, `txt`, `md`) using `python-docx`, `reportlab`, `openpyxl`, `python-pptx`.
-- **SSE chat streaming** at `/api/chat/stream` — server emits `meta` → multiple `delta` → `done`/`error` events. The client uses `fetch` + `ReadableStream` to consume.
-- **Markdown rendering** for AI messages via `marked.js` + `DOMPurify` (cdnjs). Includes headings, lists, blockquotes, tables, fenced code blocks (auto-hydrated with copy buttons), inline code, bold/italic, links.
-- **New chat bubble layout**:
-  - User messages right-aligned with user name (from profile) + initial avatar + timestamp.
-  - AI messages left-aligned with "AI" label + sparkle avatar + timestamp.
-  - Date dividers ("Today" / "Yesterday" / "Day before yesterday" / weekday for <7 days / formatted date for older).
-- **Document Analyzer**:
-  - Drag-and-drop on the upload zone with visual feedback.
-  - Persistent history: every analyzed doc is saved (`analyzed_documents` table) and listed in the sidebar under "Documents". Clicking opens it without re-uploading.
-  - Delete from history with the trash icon.
+- Modern dark UI (emerald accent, Fraunces + Manrope + JetBrains Mono), mobile responsive, animated composer.
+- Auto-create conversation on first message; SSE streaming with caret; markdown rendering (marked + DOMPurify).
+- Chat bubbles redesigned: user right + name + initial avatar + time; AI left + "AI" label + sparkle avatar + time; date dividers (Today / Yesterday / Day before yesterday / weekday / formatted date).
+- Document Analyzer: drag-and-drop upload, persistent history with delete, summary + topics + chat.
+- Document Maker: 11 types × 6 formats. **Resume now has 3 templates** (Classic = default simple all-black, Modern = centered + divider, Compact = uppercase headings + bullets). Emails/phones/URLs are auto-detected and rendered as **blue underlined hyperlinks** in DOCX/PDF; everything else is plain black text.
+- **Scribe (Text Editor)** — Word-like rich text editor:
+  - Tabs renamed: **Style / Structure / Embed / Compose**.
+  - Toolbar: bold/italic/underline/strike, font family + size, text + highlight color (Style); H1-H3 + paragraph + bullet/numbered list + indent + alignment + blockquote (Structure); link, table 2×2, image, HR (Embed); undo/redo/clear-format/clear-all (Compose).
+  - Title bar, "New", "Save draft", "Export" dropdown (PDF / DOCX / DOC / TXT).
+  - Drafts saved per user and shown in sidebar (SCRIBE DRAFTS). Click to load, trash to delete.
+- **Gridly (Spreadsheet)** — Excel-like:
+  - Tabs renamed: **Cells / Grid / Numbers**.
+  - Cells: bold, italic, alignment (L/C/R), fill colors (none/yellow/blue/green).
+  - Grid: add/remove rows & columns, clear all.
+  - Numbers: format % / currency / SUM column above / AVG of column.
+  - A1-style cell reference + formula bar.
+  - Drafts saved per user as JSON `{rows, cols, cells}`; shown in sidebar (GRIDLY SHEETS).
+  - Export: XLSX (openpyxl, numeric auto-detection), CSV (Python csv).
 
 ## Files of Interest
-- `backend/app_flask.py` — All routes (auth, conversations, chat, SSE chat, analyzer, document maker, documents history).
-- `backend/server.py` — ASGI shim for uvicorn.
-- `backend/src/database.py` — SQLite helpers; `analyzed_documents` table added.
-- `backend/src/rag_system.py`, `backend/src/simple_responses.json` — Original user files.
-- `frontend/public/index.html` — Modern UI markup (3-pane: chat / analyzer / maker) + marked.js + DOMPurify.
-- `frontend/public/static/css/style.css` — Theme + responsive rules + new bubble layout.
-- `frontend/public/static/js/main.js` — All client logic (ChatApp class) including SSE consumption, markdown rendering, drag-drop, document history.
+- `backend/app_flask.py` — All routes incl. `/api/editor/*`, `_html_to_docx_bytes`, `_html_to_pdf_bytes`, resume template helpers.
+- `backend/src/database.py` — Added `analyzed_documents` + `editor_drafts` tables and helpers.
+- `frontend/public/index.html` — Added Scribe & Gridly view sections + sidebar nav items + sidebar history sections.
+- `frontend/public/static/css/style.css` — Added editor shell, tabs, toolbar, paper-styled canvas, spreadsheet table.
+- `frontend/public/static/js/main.js` — New `ScribeEditor`/`GridlyEditor` classes; `loadDrafts`/`displayDrafts`; resume form with template selector.
 
 ## Next / Backlog
-- P1: Drag-and-drop visual preview thumbnail before upload.
-- P2: Streamed responses to also surface token-level latency metrics.
-- P2: Multi-template resumes (different visual styles for the same data).
-- P2: Share preview link for generated documents.
+- P2: Cross-document search across saved Analyzer summaries.
+- P2: Image upload (file) in Scribe (currently URL-only).
+- P2: Real cell formulas in Gridly (SUM/AVG/MAX/MIN with reference syntax `=SUM(A1:A5)`).
+- P2: Multi-sheet support in Gridly (tabs at bottom).
+- P2: Public share link for generated documents.
 
 ## Notes for Future Sessions
-- reCAPTCHA secret is real (user-provided). For dev/preview testing, set `DEBUG=True` in `backend/.env` and submit `recaptcha_response=dev-bypass` — server skips verification only in that case.
-- Supervisor's command lines are READ-ONLY. The frontend supervisor program runs `yarn start`, which invokes `serve -s public -l tcp://0.0.0.0:3000` (defined in `frontend/package.json`).
-- Gemini free tier has a 20 req/day cap; if streaming returns a 429 error event, that's the quota.
+- reCAPTCHA secret is real. Dev bypass: `DEBUG=True` in `.env` + `recaptcha_response="dev-bypass"`.
+- Supervisor command lines are READ-ONLY. Frontend `yarn start` invokes `serve -s public -l tcp://0.0.0.0:3000` (defined in `frontend/package.json`).
+- Gemini free tier: 20 req/day cap. Errors flow back through SSE as `event: error`.

@@ -638,3 +638,140 @@ mark { background: var(--accent); color: var(--bg); padding: 1px 3px; border-rad
 .form-control:disabled { background: var(--bg-2); color: var(--text-mute); }
 .form-select { background-color: var(--bg-3); border: 1px solid var(--border); color: var(--text); }
 .form-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* =================== Editor (Scribe / Gridly) =================== */
+.editor-shell { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+.editor-topbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 18px; border-bottom: 1px solid var(--border-soft);
+    background: var(--bg-2);
+}
+.editor-title {
+    flex: 1; background: transparent; border: 1px solid transparent; color: var(--text);
+    font-family: var(--font-display); font-size: 18px; font-weight: 600; letter-spacing: -0.01em;
+    padding: 6px 10px; border-radius: var(--radius-sm); outline: none; min-width: 0;
+    transition: border-color var(--transition), background var(--transition);
+}
+.editor-title:hover { border-color: var(--border); }
+.editor-title:focus { background: var(--bg-3); border-color: var(--accent); }
+.editor-actions { display: flex; gap: 8px; flex-wrap: nowrap; flex-shrink: 0; }
+.editor-export-menu { background: var(--panel); border: 1px solid var(--border); }
+.editor-export-menu .dropdown-item { color: var(--text); padding: 8px 14px; }
+.editor-export-menu .dropdown-item:hover { background: var(--bg-3); color: var(--accent); }
+
+.editor-tabs { display: flex; gap: 4px; padding: 6px 14px 0; background: var(--bg-2); border-bottom: 1px solid var(--border-soft); }
+.ed-tab {
+    background: transparent; border: none; color: var(--text-dim);
+    padding: 8px 14px; border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    font-size: 13px; font-weight: 500;
+    cursor: pointer; transition: all var(--transition);
+}
+.ed-tab:hover { color: var(--text); background: var(--bg-3); }
+.ed-tab.active { color: var(--accent); border-bottom: 2px solid var(--accent); background: var(--bg); }
+
+.editor-toolbar {
+    display: flex; gap: 4px; align-items: center;
+    padding: 8px 14px; background: var(--bg-2); border-bottom: 1px solid var(--border-soft);
+    overflow-x: auto;
+}
+.tb-btn {
+    background: transparent; border: 1px solid transparent; color: var(--text-dim);
+    width: 32px; height: 32px; border-radius: 6px;
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: all var(--transition);
+    font-size: 13px;
+}
+.tb-btn:hover { background: var(--bg-3); color: var(--text); }
+.tb-btn.active { background: var(--accent-soft); color: var(--accent); border-color: rgba(0,210,106,0.3); }
+.tb-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+.tb-select, .tb-input {
+    background: var(--bg-3); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 4px 8px; font-size: 13px; outline: none;
+    height: 32px;
+}
+.tb-input { width: 60px; }
+.tb-select:focus, .tb-input:focus { border-color: var(--accent); }
+.tb-color { width: 32px; height: 32px; padding: 2px; cursor: pointer; }
+
+.editor-canvas {
+    flex: 1; overflow-y: auto;
+    background: white;
+    color: #111;
+    padding: 56px 80px;
+    margin: 24px auto;
+    width: min(820px, calc(100% - 32px));
+    min-height: 600px;
+    border-radius: 6px;
+    box-shadow: 0 20px 50px -10px rgba(0,0,0,0.5);
+    line-height: 1.6;
+    font-family: 'Calibri', Georgia, serif;
+}
+.editor-canvas:focus { outline: none; }
+.editor-canvas h1 { font-size: 22px; margin: 14px 0 8px; }
+.editor-canvas h2 { font-size: 18px; margin: 12px 0 6px; }
+.editor-canvas h3 { font-size: 16px; margin: 10px 0 4px; }
+.editor-canvas p { margin: 0 0 8px; }
+.editor-canvas ul, .editor-canvas ol { padding-left: 24px; margin: 8px 0; }
+.editor-canvas a { color: #0563C1; text-decoration: underline; }
+.editor-canvas blockquote { border-left: 3px solid #888; padding-left: 12px; color: #555; margin: 8px 0; }
+
+.editor-status { padding: 6px 16px; font-size: 12px; color: var(--text-mute); background: var(--bg-2); border-top: 1px solid var(--border-soft); }
+
+/* =================== Spreadsheet (Gridly) =================== */
+.sheet-formula-bar {
+    display: flex; gap: 8px; align-items: center;
+    padding: 6px 14px; background: var(--bg-2); border-bottom: 1px solid var(--border-soft);
+}
+.sheet-cell-ref { min-width: 60px; font-family: var(--font-mono); font-size: 13px; color: var(--accent); font-weight: 600; }
+.sheet-formula-bar input {
+    flex: 1; background: var(--bg-3); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 6px 10px; outline: none; font-size: 13px;
+}
+.sheet-formula-bar input:focus { border-color: var(--accent); }
+
+.sheet-canvas-wrap { flex: 1; overflow: auto; background: var(--bg); padding: 12px; }
+.sheet-canvas { display: inline-block; min-width: 100%; }
+.sheet-table { border-collapse: collapse; background: white; }
+.sheet-table th, .sheet-table td {
+    border: 1px solid #d4d6da;
+    padding: 0;
+    min-width: 88px; height: 28px;
+    color: #111; font-size: 13px;
+    background: white;
+}
+.sheet-table th {
+    background: #f1f3f5; color: #444; font-weight: 600;
+    text-align: center; user-select: none;
+    position: sticky; top: 0; z-index: 2;
+}
+.sheet-table th.row-header { left: 0; z-index: 3; min-width: 44px; }
+.sheet-table td.row-header {
+    background: #f1f3f5; color: #444; font-weight: 600;
+    text-align: center; user-select: none;
+    position: sticky; left: 0; z-index: 1;
+}
+.sheet-table td input {
+    width: 100%; height: 100%; min-height: 28px;
+    border: none; padding: 4px 6px; font-size: 13px; outline: none;
+    background: transparent; color: #111;
+    font-family: inherit;
+}
+.sheet-table td.active { box-shadow: inset 0 0 0 2px var(--accent); }
+.sheet-table td.cell-bold input { font-weight: 700; }
+.sheet-table td.cell-italic input { font-style: italic; }
+.sheet-table td.cell-center input { text-align: center; }
+.sheet-table td.cell-right input { text-align: right; }
+.sheet-table td.cell-fill { background: #FFF4CC; }
+.sheet-table td.cell-fill-blue { background: #DFF1FF; }
+.sheet-table td.cell-fill-green { background: #DDF5E5; }
+
+/* Mobile fixes for editor */
+@media (max-width: 991.98px) {
+    .editor-canvas { padding: 24px 18px; margin: 12px auto; width: calc(100% - 16px); }
+    .editor-topbar { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+    .editor-title { font-size: 15px; }
+    .editor-actions { width: 100%; justify-content: flex-end; }
+    .editor-tabs { padding: 4px 8px 0; overflow-x: auto; flex-wrap: nowrap; }
+    .ed-tab { white-space: nowrap; }
+    .editor-toolbar { padding: 6px 8px; }
+}

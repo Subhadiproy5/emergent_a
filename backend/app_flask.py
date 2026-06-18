@@ -26,6 +26,7 @@ from src.database import (
     delete_conversation, get_user_profile, update_user_profile, change_password,
     get_db,
     save_analyzed_document, list_analyzed_documents, get_analyzed_document, delete_analyzed_document,
+    list_drafts, get_draft, create_draft, update_draft, delete_draft,
 )
 from src.rag_system import RAGSystem
 
@@ -379,34 +380,274 @@ def _expand_with_llm(doc_type, data_dict):
 
 
 # ----- Builders -----
+
+# ====== Resume templates (multi-template, simple black text) ======
+RESUME_TEMPLATES = ['classic', 'modern', 'compact']
+
+
+def _docx_para_with_hyperlinks(d, text, *, bold=False, size=None):
+    """Add a paragraph that auto-detects emails/phones/URLs and renders them as
+    hyperlinks (blue + underline). Everything else is plain black text."""
+    from docx.shared import Pt, RGBColor
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    p = d.add_paragraph()
+    # Combined detector
+    pattern = re.compile(r'(https?://[^\s]+|[\w._%+-]+@[\w.-]+\.[A-Za-z]{2,}|\+?\d[\d\s().-]{6,}\d)')
+    pos = 0
+    for m in pattern.finditer(text):
+        if m.start() > pos:
+            run = p.add_run(text[pos:m.start()])
+            run.bold = bold
+            run.font.color.rgb = RGBColor(0, 0, 0)
+            if size: run.font.size = Pt(size)
+        target = m.group(0)
+        if '@' in target and ':' not in target:
+            href = 'mailto:' + target
+        elif target.startswith('+') or (target[0].isdigit() and not target.startswith('http')):
+            href = 'tel:' + re.sub(r'[\s().-]', '', target)
+        else:
+            href = target
+        _add_hyperlink(p, href, target, bold=bold, size=size)
+        pos = m.end()
+    if pos < len(text):
+        run = p.add_run(text[pos:])
+        run.bold = bold
+        run.font.color.rgb = RGBColor(0, 0, 0)
+        if size: run.font.size = Pt(size)
+    return p
+
+
+def _add_hyperlink(paragraph, url, text, bold=False, size=None):
+    """Insert a hyperlink run into a python-docx paragraph (blue + underline)."""
+    from docx.shared import Pt, RGBColor
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    part = paragraph.part
+    r_id = part.relate_to(url, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink', is_external=True)
+    hyperlink = OxmlElement('w:hyperlink')
+    hyperlink.set(qn('r:id'), r_id)
+    new_run = OxmlElement('w:r')
+    rPr = OxmlElement('w:rPr')
+    color = OxmlElement('w:color'); color.set(qn('w:val'), '0563C1'); rPr.append(color)
+    u = OxmlElement('w:u'); u.set(qn('w:val'), 'single'); rPr.append(u)
+    if bold:
+        b = OxmlElement('w:b'); rPr.append(b)
+    if size:
+        sz = OxmlElement('w:sz'); sz.set(qn('w:val'), str(size * 2)); rPr.append(sz)
+    new_run.append(rPr)
+    txt = OxmlElement('w:t'); txt.text = text; txt.set(qn('xml:space'), 'preserve')
+    new_run.append(txt)
+    hyperlink.append(new_run)
+    paragraph._p.append(hyperlink)
+
+
+def _build_resume_docx(d, data):
+    from docx.shared import Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    template = (data.get('template') or 'classic').lower()
+    if template not in RESUME_TEMPLATES:
+        template = 'classic'
+
+    name = data.get('full_name', '').strip()
+    title = data.get('title', '').strip() if data.get('title') and data.get('title') != 'Resume' else (data.get('headline') or '').strip()
+    contact_bits = [b for b in [data.get('email'), data.get('phone'), data.get('location'), data.get('website')] if b]
+
+    # ---- Header ----
+    if template == 'modern':
+        # Centered header
+        p = d.add_paragraph(); p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        if name:
+            r = p.add_run(name); r.bold = True; r.font.size = Pt(20); r.font.color.rgb = RGBColor(0, 0, 0)
+        if title:
+            p2 = d.add_paragraph(); p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            r = p2.add_run(title); r.font.size = Pt(11); r.font.color.rgb = RGBColor(0, 0, 0)
+        if contact_bits:
+            p3 = d.add_paragraph(); p3.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            joined = '  |  '.join(contact_bits)
+            _docx_inline_contacts(p3, joined, size=10)
+    else:
+        # Classic / compact — left-aligned
+        if name:
+            p = d.add_paragraph()
+            r = p.add_run(name); r.bold = True
+            r.font.size = Pt(18 if template == 'classic' else 16)
+            r.font.color.rgb = RGBColor(0, 0, 0)
+        if title:
+            p = d.add_paragraph()
+            r = p.add_run(title); r.font.size = Pt(11); r.font.color.rgb = RGBColor(0, 0, 0)
+        if contact_bits:
+            p = d.add_paragraph()
+            _docx_inline_contacts(p, ' • '.join(contact_bits), size=10)
+
+    section_size = 12 if template == 'compact' else 13
+
+    def section(heading):
+        p = d.add_paragraph()
+        r = p.add_run(heading.upper() if template == 'compact' else heading)
+        r.bold = True; r.font.size = Pt(section_size); r.font.color.rgb = RGBColor(0, 0, 0)
+
+    def body_para(text, bullet=False):
+        if bullet:
+            p = d.add_paragraph(style='List Bullet')
+        else:
+            p = d.add_paragraph()
+        _docx_inline_contacts(p, text, size=10 if template == 'compact' else 11)
+
+    if data.get('summary'):
+        section('Profile')
+        body_para(data['summary'])
+    if data.get('experience'):
+        section('Work Experience')
+        for line in str(data['experience']).split('\n'):
+            line = line.strip()
+            if not line: continue
+            body_para(line, bullet=(template != 'classic'))
+    if data.get('education'):
+        section('Education')
+        for line in str(data['education']).split('\n'):
+            line = line.strip()
+            if line: body_para(line, bullet=(template != 'classic'))
+    if data.get('skills'):
+        section('Technical Skills')
+        body_para(data['skills'])
+    if data.get('projects'):
+        section('Projects')
+        for line in str(data['projects']).split('\n'):
+            line = line.strip()
+            if line: body_para(line, bullet=(template != 'classic'))
+    if data.get('hobbies'):
+        section('Hobbies')
+        body_para(data['hobbies'])
+    if data.get('languages'):
+        section('Languages Known')
+        body_para(data['languages'])
+
+
+def _docx_inline_contacts(p, text, size=11):
+    """Same as _docx_para_with_hyperlinks but uses an existing paragraph."""
+    from docx.shared import Pt, RGBColor
+    pattern = re.compile(r'(https?://[^\s]+|[\w._%+-]+@[\w.-]+\.[A-Za-z]{2,}|\+?\d[\d\s().-]{6,}\d)')
+    pos = 0
+    for m in pattern.finditer(text):
+        if m.start() > pos:
+            run = p.add_run(text[pos:m.start()])
+            run.font.color.rgb = RGBColor(0, 0, 0)
+            if size: run.font.size = Pt(size)
+        target = m.group(0)
+        if '@' in target and not target.startswith('http'):
+            href = 'mailto:' + target
+        elif (target.startswith('+') or target[0].isdigit()) and not target.startswith('http'):
+            href = 'tel:' + re.sub(r'[\s().-]', '', target)
+        else:
+            href = target
+        _add_hyperlink(p, href, target, size=size)
+        pos = m.end()
+    if pos < len(text):
+        run = p.add_run(text[pos:])
+        run.font.color.rgb = RGBColor(0, 0, 0)
+        if size: run.font.size = Pt(size)
+
+
+def _build_resume_pdf(story, data, ss):
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib import colors
+    from reportlab.lib.units import cm
+    from reportlab.platypus import Paragraph, Spacer, HRFlowable
+
+    template = (data.get('template') or 'classic').lower()
+    if template not in RESUME_TEMPLATES:
+        template = 'classic'
+
+    BLACK = colors.HexColor('#000000')
+    LINK_BLUE = colors.HexColor('#0563C1')
+
+    name_style = ParagraphStyle('rname', parent=ss['Title'], textColor=BLACK,
+                                fontSize=22 if template != 'compact' else 18,
+                                alignment=1 if template == 'modern' else 0,
+                                spaceAfter=2, leading=24)
+    title_style2 = ParagraphStyle('rtitle', parent=ss['BodyText'], textColor=BLACK,
+                                 fontSize=11, alignment=1 if template == 'modern' else 0,
+                                 spaceAfter=6)
+    contact_style = ParagraphStyle('rcontact', parent=ss['BodyText'], textColor=BLACK,
+                                   fontSize=10, alignment=1 if template == 'modern' else 0,
+                                   spaceAfter=10)
+    section_style = ParagraphStyle('rsection', parent=ss['BodyText'], textColor=BLACK,
+                                   fontSize=12 if template == 'compact' else 13,
+                                   fontName='Helvetica-Bold', spaceBefore=10, spaceAfter=4)
+    body_style = ParagraphStyle('rbody', parent=ss['BodyText'], textColor=BLACK,
+                                fontSize=10 if template == 'compact' else 11,
+                                spaceAfter=4, leading=14)
+
+    def linkify(text):
+        # turn emails / phones / urls into <a> tags (blue underline)
+        def repl(m):
+            t = m.group(0)
+            if '@' in t and not t.startswith('http'):
+                href = 'mailto:' + t
+            elif (t.startswith('+') or t[0].isdigit()) and not t.startswith('http'):
+                href = 'tel:' + re.sub(r'[\s().-]', '', t)
+            else:
+                href = t
+            return f'<font color="#0563C1"><u><a href="{href}">{t}</a></u></font>'
+        return re.sub(r'https?://[^\s<]+|[\w._%+-]+@[\w.-]+\.[A-Za-z]{2,}|\+?\d[\d\s().-]{6,}\d', repl, text)
+
+    name = data.get('full_name', '').strip()
+    headline = (data.get('headline') or '').strip()
+    contact_bits = [b for b in [data.get('email'), data.get('phone'), data.get('location'), data.get('website')] if b]
+
+    if name:
+        story.append(Paragraph(f"<b>{name}</b>", name_style))
+    if headline:
+        story.append(Paragraph(headline, title_style2))
+    if contact_bits:
+        sep = '  |  ' if template == 'modern' else ' &bull; '
+        story.append(Paragraph(linkify(sep.join(contact_bits)), contact_style))
+
+    if template == 'modern':
+        story.append(HRFlowable(width='100%', thickness=0.5, color=BLACK, spaceBefore=2, spaceAfter=8))
+
+    def add_section(title, value, bulletize=True):
+        if not value: return
+        story.append(Paragraph(title.upper() if template == 'compact' else title, section_style))
+        if isinstance(value, str) and '\n' in value and bulletize:
+            for line in value.split('\n'):
+                line = line.strip()
+                if not line: continue
+                if template == 'classic':
+                    story.append(Paragraph(linkify(line), body_style))
+                else:
+                    story.append(Paragraph('• ' + linkify(line), body_style))
+        else:
+            story.append(Paragraph(linkify(str(value)), body_style))
+
+    add_section('Profile', data.get('summary'), bulletize=False)
+    add_section('Work Experience', data.get('experience'))
+    add_section('Education', data.get('education'))
+    add_section('Technical Skills', data.get('skills'), bulletize=False)
+    add_section('Projects', data.get('projects'))
+    add_section('Hobbies', data.get('hobbies'), bulletize=False)
+    add_section('Languages Known', data.get('languages'), bulletize=False)
+
+
+# ====== End resume templates ======
+
 def _build_docx(doc_type, data, out):
     from docx import Document
     from docx.shared import Pt, RGBColor, Inches
     from docx.enum.text import WD_ALIGN_PARAGRAPH
 
     d = Document()
-    title = data.get('title') or DOC_TEMPLATES.get(doc_type, {}).get('label', 'Document')
-    h = d.add_heading(title, level=0)
-    for run in h.runs:
-        run.font.color.rgb = RGBColor(0x1B, 0x5E, 0x20)
+    if doc_type != 'resume':
+        title = data.get('title') or DOC_TEMPLATES.get(doc_type, {}).get('label', 'Document')
+        h = d.add_heading(title, level=0)
+        for run in h.runs:
+            run.font.color.rgb = RGBColor(0x1B, 0x5E, 0x20)
 
     if doc_type == 'resume':
-        d.add_paragraph(data.get('full_name', '')).runs[0].bold = True if data.get('full_name') else None
-        contact = ' • '.join(filter(None, [data.get('email'), data.get('phone'), data.get('location')]))
-        if contact:
-            d.add_paragraph(contact)
-        if data.get('summary'):
-            d.add_heading('Summary', level=1); d.add_paragraph(data['summary'])
-        if data.get('experience'):
-            d.add_heading('Experience', level=1)
-            for line in str(data['experience']).split('\n'):
-                if line.strip(): d.add_paragraph(line.strip(), style='List Bullet')
-        if data.get('education'):
-            d.add_heading('Education', level=1)
-            for line in str(data['education']).split('\n'):
-                if line.strip(): d.add_paragraph(line.strip(), style='List Bullet')
-        if data.get('skills'):
-            d.add_heading('Skills', level=1); d.add_paragraph(data['skills'])
+        _build_resume_docx(d, data)
     elif doc_type == 'bill':
         d.add_paragraph(f"Invoice #: {data.get('invoice_number','INV-001')}")
         d.add_paragraph(f"Date: {data.get('date', dt.date.today().isoformat())}")
@@ -457,9 +698,10 @@ def _build_pdf(doc_type, data, out):
     body = ss['BodyText']; body.spaceAfter = 6
     h1 = ParagraphStyle('h1', parent=ss['Heading2'], textColor=colors.HexColor('#1B5E20'))
     story = []
-    title = data.get('title') or DOC_TEMPLATES.get(doc_type, {}).get('label', 'Document')
-    story.append(Paragraph(title, title_style))
-    story.append(Spacer(1, 12))
+    if doc_type != 'resume':
+        title = data.get('title') or DOC_TEMPLATES.get(doc_type, {}).get('label', 'Document')
+        story.append(Paragraph(title, title_style))
+        story.append(Spacer(1, 12))
 
     if doc_type == 'bill':
         story.append(Paragraph(f"Invoice #: {data.get('invoice_number','INV-001')}", body))
@@ -485,16 +727,7 @@ def _build_pdf(doc_type, data, out):
         if data.get('notes'):
             story.append(Spacer(1, 12)); story.append(Paragraph(data['notes'], body))
     elif doc_type == 'resume':
-        if data.get('full_name'): story.append(Paragraph(f"<b>{data['full_name']}</b>", body))
-        contact = ' • '.join(filter(None, [data.get('email'), data.get('phone'), data.get('location')]))
-        if contact: story.append(Paragraph(contact, body))
-        if data.get('summary'):
-            story.append(Paragraph('Summary', h1)); story.append(Paragraph(data['summary'], body))
-        for key, label in [('experience','Experience'), ('education','Education'), ('skills','Skills')]:
-            if data.get(key):
-                story.append(Paragraph(label, h1))
-                for line in str(data[key]).split('\n'):
-                    if line.strip(): story.append(Paragraph('• ' + line.strip(), body))
+        _build_resume_pdf(story, data, ss)
     else:
         content = _expand_with_llm(doc_type, data) if data.get('content') else ''
         for sec in (data.get('sections') or []):
@@ -609,10 +842,13 @@ def _build_txt(doc_type, data, out):
         lines += ['-'*56, f"{'Total':>46}{data.get('currency','$')}{total:.2f}"]
     elif doc_type == 'resume':
         if data.get('full_name'): lines.append(data['full_name'])
-        contact = ' • '.join(filter(None, [data.get('email'), data.get('phone'), data.get('location')]))
+        if data.get('headline'): lines.append(data['headline'])
+        contact = ' • '.join(filter(None, [data.get('email'), data.get('phone'), data.get('location'), data.get('website')]))
         if contact: lines.append(contact)
-        for k, label in [('summary','SUMMARY'), ('experience','EXPERIENCE'),
-                         ('education','EDUCATION'), ('skills','SKILLS')]:
+        for k, label in [('summary','PROFILE'), ('experience','WORK EXPERIENCE'),
+                         ('education','EDUCATION'), ('skills','TECHNICAL SKILLS'),
+                         ('projects','PROJECTS'), ('hobbies','HOBBIES'),
+                         ('languages','LANGUAGES KNOWN')]:
             if data.get(k):
                 lines += ['', label, '-'*len(label), str(data[k])]
     else:
@@ -641,10 +877,13 @@ def _build_md(doc_type, data, out):
         lines += ['', f"**Total: {data.get('currency','$')}{total:.2f}**"]
     elif doc_type == 'resume':
         if data.get('full_name'): lines.append(f"## {data['full_name']}")
-        contact = ' • '.join(filter(None, [data.get('email'), data.get('phone'), data.get('location')]))
+        if data.get('headline'): lines.append(f"*{data['headline']}*")
+        contact = ' • '.join(filter(None, [data.get('email'), data.get('phone'), data.get('location'), data.get('website')]))
         if contact: lines.append(contact)
-        for k, label in [('summary','Summary'), ('experience','Experience'),
-                         ('education','Education'), ('skills','Skills')]:
+        for k, label in [('summary','Profile'), ('experience','Work Experience'),
+                         ('education','Education'), ('skills','Technical Skills'),
+                         ('projects','Projects'), ('hobbies','Hobbies'),
+                         ('languages','Languages Known')]:
             if data.get(k):
                 lines += ['', f'### {label}', str(data[k])]
     else:
@@ -808,3 +1047,298 @@ def remove_document(doc_id):
     if delete_analyzed_document(session['user_id'], doc_id):
         return jsonify({'success': True})
     return jsonify({'success': False, 'error': 'Not found'}), 404
+
+
+# =========== EDITOR DRAFTS (Scribe text editor & Gridly spreadsheet) ===========
+@app.route('/api/editor/drafts', methods=['GET'])
+def api_drafts_list():
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    kind = request.args.get('kind')
+    return jsonify({'success': True, 'drafts': list_drafts(session['user_id'], kind)})
+
+
+@app.route('/api/editor/drafts', methods=['POST'])
+def api_drafts_create():
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    d = request.json or {}
+    kind = d.get('kind')
+    if kind not in ('text', 'sheet'):
+        return jsonify({'success': False, 'error': 'kind must be text or sheet'}), 400
+    title = (d.get('title') or 'Untitled').strip()
+    content = d.get('content') or ''
+    did = create_draft(session['user_id'], kind, title, content)
+    return jsonify({'success': True, 'id': did})
+
+
+@app.route('/api/editor/drafts/<int:draft_id>', methods=['GET'])
+def api_drafts_get(draft_id):
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    draft = get_draft(session['user_id'], draft_id)
+    if not draft:
+        return jsonify({'success': False, 'error': 'Not found'}), 404
+    return jsonify({'success': True, 'draft': draft})
+
+
+@app.route('/api/editor/drafts/<int:draft_id>', methods=['PUT'])
+def api_drafts_update(draft_id):
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    d = request.json or {}
+    ok = update_draft(session['user_id'], draft_id, d.get('title'), d.get('content'))
+    if not ok: return jsonify({'success': False, 'error': 'Not found'}), 404
+    return jsonify({'success': True})
+
+
+@app.route('/api/editor/drafts/<int:draft_id>/delete', methods=['POST'])
+def api_drafts_delete(draft_id):
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    if delete_draft(session['user_id'], draft_id):
+        return jsonify({'success': True})
+    return jsonify({'success': False, 'error': 'Not found'}), 404
+
+
+# ---- Scribe (text) export ----
+def _html_to_docx_bytes(html, title='Document'):
+    from io import BytesIO
+    from bs4 import BeautifulSoup
+    from docx import Document
+    from docx.shared import Pt, RGBColor
+
+    doc = Document()
+    soup = BeautifulSoup(html or '', 'html.parser')
+    body = soup.body or soup
+
+    def add_runs(p, node, bold=False, italic=False, underline=False):
+        if hasattr(node, 'name') and node.name is None:
+            return
+        if not hasattr(node, 'name') or node.name is None:
+            # text node
+            txt = str(node)
+            if txt:
+                r = p.add_run(txt)
+                r.bold = bold; r.italic = italic; r.underline = underline
+                r.font.color.rgb = RGBColor(0, 0, 0)
+            return
+        name = node.name.lower() if node.name else ''
+        new_bold = bold or name in ('b', 'strong')
+        new_italic = italic or name in ('i', 'em')
+        new_underline = underline or name == 'u'
+        if name == 'br':
+            p.add_run().add_break(); return
+        if name == 'a':
+            text = node.get_text()
+            url = node.get('href') or text
+            try:
+                _add_hyperlink(p, url, text, bold=new_bold)
+                return
+            except Exception:
+                pass
+        for child in node.children:
+            if hasattr(child, 'children') and getattr(child, 'name', None):
+                add_runs(p, child, new_bold, new_italic, new_underline)
+            else:
+                txt = str(child)
+                if txt:
+                    r = p.add_run(txt)
+                    r.bold = new_bold; r.italic = new_italic; r.underline = new_underline
+                    r.font.color.rgb = RGBColor(0, 0, 0)
+
+    def walk(node):
+        for child in node.children:
+            if not hasattr(child, 'name') or child.name is None:
+                txt = str(child).strip()
+                if txt:
+                    p = doc.add_paragraph(); add_runs(p, child)
+                continue
+            tag = child.name.lower()
+            if tag in ('h1', 'h2', 'h3', 'h4', 'h5', 'h6'):
+                level = int(tag[1])
+                p = doc.add_heading('', level=min(level, 4))
+                for c in child.children: add_runs(p, c)
+                for r in p.runs: r.font.color.rgb = RGBColor(0, 0, 0)
+            elif tag == 'p' or tag == 'div':
+                p = doc.add_paragraph()
+                for c in child.children: add_runs(p, c)
+            elif tag in ('ul', 'ol'):
+                style = 'List Bullet' if tag == 'ul' else 'List Number'
+                for li in child.find_all('li', recursive=False):
+                    p = doc.add_paragraph(style=style)
+                    for c in li.children: add_runs(p, c)
+            elif tag == 'blockquote':
+                p = doc.add_paragraph()
+                p.paragraph_format.left_indent = Pt(24)
+                for c in child.children: add_runs(p, c, italic=True)
+            elif tag == 'pre':
+                p = doc.add_paragraph()
+                r = p.add_run(child.get_text())
+                r.font.name = 'Consolas'
+            elif tag == 'hr':
+                doc.add_paragraph('—' * 30)
+            elif tag == 'table':
+                rows = child.find_all('tr')
+                if not rows: continue
+                cols = max(len(r.find_all(['td', 'th'])) for r in rows)
+                tbl = doc.add_table(rows=len(rows), cols=cols)
+                tbl.style = 'Table Grid'
+                for ri, tr in enumerate(rows):
+                    for ci, cell in enumerate(tr.find_all(['td', 'th'])):
+                        tbl.rows[ri].cells[ci].text = cell.get_text()
+            else:
+                # fallback: dump as paragraph
+                p = doc.add_paragraph()
+                for c in child.children: add_runs(p, c)
+
+    walk(body)
+    buf = BytesIO(); doc.save(buf); buf.seek(0); return buf
+
+
+def _html_to_pdf_bytes(html, title='Document'):
+    from io import BytesIO
+    from bs4 import BeautifulSoup
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import cm
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=1.8*cm, rightMargin=1.8*cm, topMargin=2*cm, bottomMargin=2*cm)
+    ss = getSampleStyleSheet()
+    BLACK = colors.HexColor('#000000')
+    body = ParagraphStyle('rb', parent=ss['BodyText'], textColor=BLACK, fontSize=11, leading=15, spaceAfter=6)
+    h1 = ParagraphStyle('rh1', parent=ss['Heading1'], textColor=BLACK, fontSize=18, spaceAfter=8)
+    h2 = ParagraphStyle('rh2', parent=ss['Heading2'], textColor=BLACK, fontSize=15, spaceAfter=6)
+    h3 = ParagraphStyle('rh3', parent=ss['Heading3'], textColor=BLACK, fontSize=13, spaceAfter=4)
+    soup = BeautifulSoup(html or '', 'html.parser')
+    body_node = soup.body or soup
+    story = []
+
+    def inline_html(node):
+        # Convert child HTML to reportlab-compatible inline tags (b/i/u/a/font)
+        from copy import copy
+        s = ''
+        for c in node.children:
+            if not hasattr(c, 'name') or c.name is None:
+                s += str(c).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+            else:
+                tag = c.name.lower()
+                inner = inline_html(c)
+                if tag in ('b', 'strong'): s += f'<b>{inner}</b>'
+                elif tag in ('i', 'em'): s += f'<i>{inner}</i>'
+                elif tag == 'u': s += f'<u>{inner}</u>'
+                elif tag == 'a':
+                    href = c.get('href') or inner
+                    s += f'<a href="{href}"><font color="#0563C1"><u>{inner}</u></font></a>'
+                elif tag == 'br': s += '<br/>'
+                else: s += inner
+        return s
+
+    for child in body_node.children:
+        if not hasattr(child, 'name') or child.name is None:
+            txt = str(child).strip()
+            if txt: story.append(Paragraph(txt, body))
+            continue
+        tag = child.name.lower()
+        if tag in ('h1', 'h2', 'h3', 'h4'):
+            style = {'h1': h1, 'h2': h2}.get(tag, h3)
+            story.append(Paragraph(inline_html(child), style))
+        elif tag == 'p' or tag == 'div':
+            story.append(Paragraph(inline_html(child), body))
+        elif tag == 'hr':
+            story.append(HRFlowable(width='100%', thickness=0.5, color=BLACK, spaceBefore=4, spaceAfter=6))
+        elif tag in ('ul', 'ol'):
+            for i, li in enumerate(child.find_all('li', recursive=False), 1):
+                prefix = '• ' if tag == 'ul' else f'{i}. '
+                story.append(Paragraph(prefix + inline_html(li), body))
+        elif tag == 'blockquote':
+            story.append(Paragraph('<i>' + inline_html(child) + '</i>', body))
+        elif tag == 'pre':
+            story.append(Paragraph('<font name="Courier">' + child.get_text().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('\n', '<br/>') + '</font>', body))
+        elif tag == 'table':
+            rows = child.find_all('tr')
+            data_rows = [[cell.get_text() for cell in tr.find_all(['td', 'th'])] for tr in rows]
+            if data_rows:
+                t = Table(data_rows)
+                t.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.4, colors.grey)]))
+                story.append(t); story.append(Spacer(1, 6))
+        else:
+            story.append(Paragraph(inline_html(child), body))
+    if not story: story.append(Paragraph(' ', body))
+    doc.build(story)
+    buf.seek(0); return buf
+
+
+@app.route('/api/editor/export/text', methods=['POST'])
+def api_editor_export_text():
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    d = request.json or {}
+    fmt = (d.get('format') or 'pdf').lower()
+    title = _safe_name(d.get('title') or 'document')
+    html = d.get('html') or ''
+    try:
+        if fmt == 'docx':
+            buf = _html_to_docx_bytes(html, title)
+            return send_file(buf, mimetype='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                             as_attachment=True, download_name=f'{title}.docx')
+        if fmt == 'doc':
+            # python-docx writes .docx; alias .doc to .docx file for compatibility
+            buf = _html_to_docx_bytes(html, title)
+            return send_file(buf, mimetype='application/msword',
+                             as_attachment=True, download_name=f'{title}.doc')
+        if fmt == 'pdf':
+            buf = _html_to_pdf_bytes(html, title)
+            return send_file(buf, mimetype='application/pdf',
+                             as_attachment=True, download_name=f'{title}.pdf')
+        if fmt == 'txt':
+            from bs4 import BeautifulSoup
+            text = BeautifulSoup(html, 'html.parser').get_text(separator='\n')
+            from io import BytesIO
+            buf = BytesIO(text.encode('utf-8')); buf.seek(0)
+            return send_file(buf, mimetype='text/plain', as_attachment=True, download_name=f'{title}.txt')
+        return jsonify({'success': False, 'error': f'Unsupported format: {fmt}'}), 400
+    except Exception as e:
+        return jsonify({'success': False, 'error': f'Export failed: {e}'}), 500
+
+
+@app.route('/api/editor/export/sheet', methods=['POST'])
+def api_editor_export_sheet():
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    payload = request.json or {}
+    fmt = (payload.get('format') or 'xlsx').lower()
+    title = _safe_name(payload.get('title') or 'spreadsheet')
+    rows = payload.get('rows') or []  # 2D list of strings/numbers
+    try:
+        from io import BytesIO
+        if fmt == 'csv':
+            import csv, io
+            s = io.StringIO()
+            w = csv.writer(s)
+            for row in rows:
+                w.writerow(row if isinstance(row, list) else [row])
+            data = s.getvalue().encode('utf-8')
+            buf = BytesIO(data); buf.seek(0)
+            return send_file(buf, mimetype='text/csv', as_attachment=True, download_name=f'{title}.csv')
+        if fmt == 'xlsx':
+            from openpyxl import Workbook
+            wb = Workbook(); ws = wb.active; ws.title = title[:30] or 'Sheet1'
+            for ri, row in enumerate(rows, 1):
+                for ci, val in enumerate(row, 1):
+                    # try numeric conversion
+                    try:
+                        v = float(val)
+                        if v.is_integer(): v = int(v)
+                    except (TypeError, ValueError):
+                        v = val
+                    ws.cell(row=ri, column=ci, value=v)
+            buf = BytesIO(); wb.save(buf); buf.seek(0)
+            return send_file(buf, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                             as_attachment=True, download_name=f'{title}.xlsx')
+        return jsonify({'success': False, 'error': f'Unsupported format: {fmt}'}), 400
+    except Exception as e:
+        return jsonify({'success': False, 'error': f'Export failed: {e}'}), 500
