@@ -119,6 +119,11 @@
                     <input type="text" id="searchInput" placeholder="Search…" data-testid="conversation-search-input">
                 </div>
                 <div id="conversationsList" class="conversations-items" data-testid="conversations-list"></div>
+
+                <div class="sidebar-section-title mt-3">
+                    <span>Documents</span>
+                </div>
+                <div id="documentsList" class="conversations-items" data-testid="documents-list"></div>
             </div>
 
             <div class="sidebar-footer">
@@ -183,10 +188,10 @@
             <section id="documentAnalyzerView" class="view-section" style="display:none;">
                 <div class="panel">
                     <div id="docUploadSection">
-                        <div class="upload-area">
+                        <div class="upload-area" id="docDropZone" data-testid="analyzer-drop-zone">
                             <div class="upload-icon"><i class="fas fa-cloud-arrow-up"></i></div>
                             <h3>Upload a document</h3>
-                            <p class="muted">PDF, DOCX or TXT — we'll summarise, tag and chat with it.</p>
+                            <p class="muted">Drop a file here, or click below. PDF, DOCX or TXT — we'll summarise, tag and chat with it.</p>
                             <form id="docAnalyzerUploadForm">
                                 <input type="file" class="form-control mb-3" id="docAnalyzerFile" accept=".pdf,.doc,.docx,.txt" required data-testid="analyzer-file-input">
                                 <input type="text" class="form-control mb-3" id="docAnalyzerName" placeholder="Document name (optional)">
@@ -314,6 +319,8 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.0/marked.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.9/purify.min.js"></script>
     <script src="/static/js/main.js"></script>
 </body>
 </html>

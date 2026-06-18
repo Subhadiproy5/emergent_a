@@ -12,7 +12,7 @@ import io
 import json
 import re
 import datetime as dt
-from flask import Flask, request, jsonify, session, send_file
+from flask import Flask, request, jsonify, session, send_file, Response, stream_with_context
 from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
 import requests
@@ -25,6 +25,7 @@ from src.database import (
     get_user_conversations, get_conversation_messages, save_message,
     delete_conversation, get_user_profile, update_user_profile, change_password,
     get_db,
+    save_analyzed_document, list_analyzed_documents, get_analyzed_document, delete_analyzed_document,
 )
 from src.rag_system import RAGSystem
 
@@ -299,8 +300,13 @@ def upload_document():
         contents=f"Extract 3-5 short topic labels (comma-separated, no numbering) from this summary:\n\n{summary}"
     )
     topics = (topics_resp.text or '').strip()
-    return jsonify({'success': True, 'summary': summary, 'topics': topics,
-                    'filename': fn, 'content': content})
+
+    # Persist for history
+    display_name = (request.form.get('name') or '').strip() or fn
+    doc_id = save_analyzed_document(session['user_id'], fn, display_name, summary, topics, content)
+
+    return jsonify({'success': True, 'id': doc_id, 'summary': summary, 'topics': topics,
+                    'filename': fn, 'display_name': display_name, 'content': content})
 
 
 @app.route('/api/document-chat', methods=['POST'])
@@ -689,3 +695,116 @@ def doc_maker_generate():
 @app.route('/api/health')
 def health():
     return jsonify({'success': True, 'status': 'ok', 'service': 'Briefly API'})
+
+
+# =========== STREAMING CHAT (SSE) ===========
+@app.route('/api/chat/stream', methods=['POST'])
+def chat_stream():
+    data = request.json or {}
+    user_message = (data.get('message') or '').strip()
+    conversation_id = data.get('conversation_id')
+    if not user_message:
+        return jsonify({'success': False, 'error': 'Message cannot be empty'}), 400
+
+    # Auto-create conversation
+    if not conversation_id:
+        user_id = session.get('user_id', 0)
+        title = user_message[:50] + ('...' if len(user_message) > 50 else '')
+        conversation_id = create_conversation(user_id, title)
+
+    if 'user_id' in session:
+        conn = get_db(); cur = conn.cursor()
+        cur.execute('SELECT user_id FROM conversations WHERE id = ?', (conversation_id,))
+        row = cur.fetchone(); conn.close()
+        if row and row[0] != session['user_id'] and row[0] != 0:
+            return jsonify({'success': False, 'error': 'Access denied'}), 403
+
+    # Save user message immediately so refresh keeps it
+    save_message(conversation_id, 'user', user_message)
+
+    lower = user_message.lower().strip()
+    simple = simple_responses.get(lower)
+
+    def event_stream():
+        # First event: meta (conversation_id + user message timestamp)
+        meta = {'conversation_id': conversation_id, 'created_at': dt.datetime.utcnow().isoformat() + 'Z'}
+        yield f"event: meta\ndata: {json.dumps(meta)}\n\n"
+
+        full_reply = ''
+        try:
+            if simple:
+                # Stream the simple response char-by-char for a snappy feel
+                full_reply = simple
+                for ch in simple:
+                    yield f"data: {json.dumps({'delta': ch})}\n\n"
+            else:
+                # Build prompt with history
+                previous = get_conversation_messages(conversation_id)
+                # Drop the user message we just saved (it's the last one)
+                history_lines = []
+                for m in previous[-10:-1]:
+                    tag = 'User' if m['role'] == 'user' else 'Assistant'
+                    history_lines.append(f"{tag}: {m['content']}")
+                history_text = '\n'.join(history_lines)
+                prompt = (
+                    "You are Briefly, a helpful, concise and friendly AI assistant. "
+                    "Use markdown formatting when useful (headings, lists, **bold**, `code`).\n\n"
+                )
+                if history_text:
+                    prompt += f"Conversation so far:\n{history_text}\n\n"
+                prompt += f"User: {user_message}\nAssistant:"
+
+                # Use Gemini streaming
+                stream = client.models.generate_content_stream(
+                    model=GEMINI_MODEL,
+                    contents=prompt,
+                )
+                for chunk in stream:
+                    text = getattr(chunk, 'text', None)
+                    if text:
+                        full_reply += text
+                        yield f"data: {json.dumps({'delta': text})}\n\n"
+        except Exception as e:
+            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+            return
+
+        # Save assistant message
+        if full_reply:
+            save_message(conversation_id, 'assistant', full_reply)
+        yield f"event: done\ndata: {json.dumps({'full': full_reply, 'created_at': dt.datetime.utcnow().isoformat() + 'Z'})}\n\n"
+
+    return Response(stream_with_context(event_stream()),
+                    mimetype='text/event-stream',
+                    headers={
+                        'Cache-Control': 'no-cache, no-transform',
+                        'X-Accel-Buffering': 'no',
+                        'Connection': 'keep-alive',
+                    })
+
+
+# =========== DOCUMENT HISTORY (Analyzer) ===========
+@app.route('/api/documents', methods=['GET'])
+def list_documents():
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    docs = list_analyzed_documents(session['user_id'])
+    return jsonify({'success': True, 'documents': docs})
+
+
+@app.route('/api/documents/<int:doc_id>', methods=['GET'])
+def fetch_document(doc_id):
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    doc = get_analyzed_document(session['user_id'], doc_id)
+    if not doc:
+        return jsonify({'success': False, 'error': 'Not found'}), 404
+    return jsonify({'success': True, 'document': doc})
+
+
+@app.route('/api/documents/<int:doc_id>/delete', methods=['POST'])
+def remove_document(doc_id):
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
+    if delete_analyzed_document(session['user_id'], doc_id):
+        return jsonify({'success': True})
+    return jsonify({'success': False, 'error': 'Not found'}), 404

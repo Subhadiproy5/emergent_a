@@ -145,6 +145,7 @@ class ChatApp {
                 this.dropdownUsername.textContent = data.profile?.name || data.username;
                 this.updateUIForLoggedIn();
                 await this.loadConversations();
+                this.loadDocuments();
                 // Show empty welcome by default; user types to auto-create
                 this.showChatView(true);
             } else {
@@ -330,6 +331,7 @@ class ChatApp {
     }
 
     showWelcome() {
+        this._lastDividerKey = null;
         this.chatContainer.innerHTML = `
             <div class="welcome">
                 <div class="welcome-glow"></div>
@@ -417,7 +419,8 @@ class ChatApp {
     displayMessages(messages) {
         this.chatContainer.innerHTML = '';
         if (!messages.length) { this.showWelcome(); return; }
-        messages.forEach(m => this.addMessage(m.content, m.role, false));
+        this._lastDividerKey = null;
+        messages.forEach(m => this.addMessage(m.content, m.role, false, false, m.created_at));
         this.scrollToBottom();
     }
 
@@ -431,6 +434,46 @@ class ChatApp {
                 this.loadConversations();
             }
         } catch (e) { this.showError('Failed to delete'); }
+    }
+
+    // =================== Date dividers ===================
+    _dividerLabel(date) {
+        const d = new Date(date);
+        const now = new Date();
+        const startOf = x => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+        const diff = Math.round((startOf(now) - startOf(d)) / 86400000);
+        if (diff === 0) return 'Today';
+        if (diff === 1) return 'Yesterday';
+        if (diff === 2) return 'Day before yesterday';
+        if (diff > 0 && diff < 7) return d.toLocaleDateString(undefined, { weekday: 'long' });
+        return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: now.getFullYear() === d.getFullYear() ? undefined : 'numeric' });
+    }
+
+    _maybeAppendDivider(dateLike) {
+        const d = new Date(dateLike);
+        const key = d.toDateString();
+        if (this._lastDividerKey === key) return;
+        this._lastDividerKey = key;
+        const div = document.createElement('div');
+        div.className = 'date-divider';
+        const span = document.createElement('span');
+        span.textContent = this._dividerLabel(d);
+        div.appendChild(span);
+        this.chatContainer.appendChild(div);
+    }
+
+    _formatTime(dateLike) {
+        const d = new Date(dateLike);
+        return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: true });
+    }
+
+    _userDisplayName() {
+        return (this.userProfile?.name) || (this.userProfile?.username) || (this.userProfile?.email) || 'You';
+    }
+
+    _userInitial() {
+        const n = this._userDisplayName();
+        return (n || 'U').trim().charAt(0).toUpperCase();
     }
 
     // =================== Chat ===================
@@ -447,33 +490,23 @@ class ChatApp {
             this.authModal.show(); return;
         }
         this.hideWelcome();
-        this.addMessage(message, 'user');
+        const now = new Date().toISOString();
+        this.addMessage(message, 'user', true, false, now);
         this.messageInput.value = '';
         this.autoResizeTextarea();
 
         this.isLoading = true;
         this.sendBtn.disabled = true;
-        const typing = this.addMessage('', 'assistant', true, true);
+        // Insert AI bubble with placeholder
+        const aiEl = this.addMessage('', 'assistant', true, true, now);
 
         try {
-            const r = await fetch('/api/chat', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ message, conversation_id: this.currentConversationId })
-            });
-            const data = await r.json();
-            if (data.success) {
-                if (!this.currentConversationId && data.conversation_id) {
-                    this.currentConversationId = data.conversation_id;
-                    document.getElementById('headerTitle').textContent = 'Chat';
-                    if (this.isLoggedIn) this.loadConversations();
-                }
-                await this.typeIntoMessage(typing, data.message);
-            } else {
-                typing.remove();
-                this.showError(data.error || 'Failed to get response');
-            }
-        } catch (e) { typing.remove(); this.showError('Network error'); }
-        finally {
+            await this._streamChat(message, aiEl);
+        } catch (e) {
+            console.error(e);
+            aiEl.remove();
+            this.showError('Network error');
+        } finally {
             this.isLoading = false;
             this.sendBtn.disabled = false;
             this.messageInput.focus();
@@ -481,43 +514,186 @@ class ChatApp {
         }
     }
 
-    addMessage(text, sender, scroll = true, isPlaceholder = false) {
+    async _streamChat(message, aiEl) {
+        const resp = await fetch('/api/chat/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message, conversation_id: this.currentConversationId })
+        });
+        if (!resp.ok || !resp.body) throw new Error('Stream failed: ' + resp.status);
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        const contentEl = aiEl.querySelector('.message-content');
+        contentEl.innerHTML = '<span class="streaming-caret"></span>';
+        let accumulated = '';
+        let buffer = '';
+
+        const parseEvents = (chunk) => {
+            buffer += chunk;
+            const parts = buffer.split('\n\n');
+            buffer = parts.pop() || '';
+            const events = [];
+            for (const block of parts) {
+                let eventName = 'message';
+                const dataLines = [];
+                for (const line of block.split('\n')) {
+                    if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+                }
+                if (dataLines.length) {
+                    try { events.push({ event: eventName, data: JSON.parse(dataLines.join('\n')) }); } catch (e) {}
+                }
+            }
+            return events;
+        };
+
+        let errored = false;
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const chunk = decoder.decode(value, { stream: true });
+            const events = parseEvents(chunk);
+            for (const ev of events) {
+                if (ev.event === 'meta') {
+                    if (!this.currentConversationId && ev.data.conversation_id) {
+                        this.currentConversationId = ev.data.conversation_id;
+                        document.getElementById('headerTitle').textContent = 'Chat';
+                        if (this.isLoggedIn) this.loadConversations();
+                    }
+                } else if (ev.event === 'error') {
+                    errored = true;
+                    aiEl.remove();
+                    this.showError(ev.data.error || 'Generation failed');
+                    return;
+                } else if (ev.event === 'done') {
+                    if (ev.data.full) accumulated = ev.data.full;
+                    // Update timestamp on AI bubble if provided
+                    if (ev.data.created_at) {
+                        const t = aiEl.querySelector('.message-time');
+                        if (t) t.textContent = this._formatTime(ev.data.created_at);
+                    }
+                } else {
+                    // delta
+                    if (ev.data.delta) {
+                        accumulated += ev.data.delta;
+                        contentEl.innerHTML = this.renderMarkdown(accumulated) + '<span class="streaming-caret"></span>';
+                        this.scrollToBottom();
+                    }
+                }
+            }
+        }
+        if (!errored) {
+            contentEl.innerHTML = this.renderMarkdown(accumulated);
+            // Hydrate copy buttons
+            this._hydrateCodeBlocks(contentEl);
+            this.scrollToBottom();
+        }
+    }
+
+    addMessage(text, sender, scroll = true, isPlaceholder = false, createdAt = null) {
+        const ts = createdAt ? new Date(createdAt + (createdAt.endsWith('Z') ? '' : (createdAt.includes('T') ? '' : 'Z'))) : new Date();
+        this._maybeAppendDivider(ts);
+
         const wrap = document.createElement('div');
         wrap.className = `message ${sender}`;
+
+        const side = document.createElement('div');
+        side.className = 'message-side';
+        const label = document.createElement('div');
+        label.className = 'message-label';
+        label.textContent = sender === 'user' ? this._userDisplayName() : 'AI';
         const avatar = document.createElement('div');
         avatar.className = 'message-avatar';
-        avatar.innerHTML = sender === 'user' ? '<i class="fas fa-user"></i>' : '<i class="fas fa-sparkles"></i>';
+        if (sender === 'user') avatar.textContent = this._userInitial();
+        else avatar.innerHTML = '<i class="fas fa-sparkles"></i>';
+        side.append(label, avatar);
+
+        const body = document.createElement('div');
+        body.className = 'message-body';
+        const time = document.createElement('div');
+        time.className = 'message-time';
+        time.textContent = this._formatTime(ts);
         const content = document.createElement('div');
         content.className = 'message-content';
-        if (sender === 'user') content.textContent = text;
-        else content.innerHTML = isPlaceholder ? '<span class="muted"><i class="fas fa-spinner fa-spin me-2"></i>Thinking…</span>' : this.formatMessage(text);
-        wrap.append(avatar, content);
+        if (sender === 'user') {
+            content.textContent = text;
+        } else {
+            content.innerHTML = isPlaceholder
+                ? '<span class="muted"><i class="fas fa-spinner fa-spin me-2"></i>Thinking…</span>'
+                : this.renderMarkdown(text);
+            if (!isPlaceholder) this._hydrateCodeBlocks(content);
+        }
+        body.append(time, content);
+
+        wrap.append(side, body);
         this.chatContainer.appendChild(wrap);
         if (scroll) this.scrollToBottom();
         return wrap;
     }
 
-    async typeIntoMessage(messageEl, text) {
-        const content = messageEl.querySelector('.message-content');
-        content.innerHTML = '';
-        const speed = 8;
-        for (let i = 0; i < text.length; i++) {
-            const partial = text.substring(0, i + 1);
-            content.innerHTML = this.formatMessage(partial);
-            if (i % 8 === 0) this.scrollToBottom();
-            await new Promise(r => setTimeout(r, speed));
+    // Full markdown renderer (marked + DOMPurify) — used only for AI messages
+    renderMarkdown(text) {
+        if (!text) return '';
+        try {
+            if (typeof marked === 'undefined') return this.escapeHtml(text).replace(/\n/g, '<br>');
+            marked.setOptions({ breaks: true, gfm: true });
+            const raw = marked.parse(text);
+            const clean = (typeof DOMPurify !== 'undefined')
+                ? DOMPurify.sanitize(raw, { ADD_ATTR: ['target', 'rel'] })
+                : raw;
+            return clean;
+        } catch (e) {
+            console.error('markdown error', e);
+            return this.escapeHtml(text).replace(/\n/g, '<br>');
         }
-        content.innerHTML = this.formatMessage(text);
-        this.scrollToBottom();
+    }
+
+    // Add copy buttons to <pre><code> blocks inside a rendered element
+    _hydrateCodeBlocks(root) {
+        root.querySelectorAll('pre > code').forEach(code => {
+            const pre = code.parentElement;
+            if (pre.dataset.hydrated === '1') return;
+            pre.dataset.hydrated = '1';
+            const wrapper = document.createElement('div');
+            wrapper.className = 'code-block-wrapper';
+            const header = document.createElement('div');
+            header.className = 'code-block-header';
+            // language detection
+            const langMatch = (code.className || '').match(/language-(\w+)/);
+            const language = langMatch ? langMatch[1] : 'text';
+            header.innerHTML = `<span class="code-language">${language}</span>`;
+            const btn = document.createElement('button');
+            btn.className = 'copy-btn';
+            btn.innerHTML = '<i class="fas fa-copy"></i> Copy';
+            btn.addEventListener('click', () => {
+                navigator.clipboard.writeText(code.textContent).then(() => {
+                    const o = btn.innerHTML;
+                    btn.innerHTML = '<i class="fas fa-check"></i> Copied!';
+                    setTimeout(() => btn.innerHTML = o, 1500);
+                });
+            });
+            header.appendChild(btn);
+            // Replace <pre> with wrapper containing header + pre
+            pre.classList.add('code-block');
+            pre.parentNode.insertBefore(wrapper, pre);
+            wrapper.appendChild(header);
+            wrapper.appendChild(pre);
+        });
+        // Inline <code>
+        root.querySelectorAll('code').forEach(c => {
+            if (c.parentElement.tagName !== 'PRE' && !c.classList.contains('inline-code')) {
+                c.classList.add('inline-code');
+            }
+        });
     }
 
     formatMessage(text) {
+        // Backwards-compat for the analyzer summary etc. (escaped + light markdown)
         let f = this.escapeHtml(text);
-        // Code blocks
         f = f.replace(/```(\w+)?\n([\s\S]*?)```/g, (m, lang, code) => {
             const language = lang || 'text';
-            const id = 'code-' + Math.random().toString(36).slice(2, 9);
-            return `<div class="code-block-wrapper"><div class="code-block-header"><span class="code-language">${language}</span><button class="copy-btn" onclick="copyCode('${id}')"><i class="fas fa-copy"></i> Copy</button></div><pre class="code-block"><code id="${id}">${code.trim()}</code></pre></div>`;
+            return `<pre class="code-block"><code class="language-${language}">${code.trim()}</code></pre>`;
         });
         f = f.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
         f = f.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -540,6 +716,34 @@ class ChatApp {
         document.getElementById('docAnalysisSection').style.display = 'none';
         document.getElementById('docAnalyzerLoading').style.display = 'none';
         document.getElementById('docAnalyzerError').style.display = 'none';
+        this._bindDragAndDrop();
+    }
+
+    _bindDragAndDrop() {
+        const dz = document.getElementById('docDropZone');
+        if (!dz || dz.dataset.dnd === '1') return;
+        dz.dataset.dnd = '1';
+        const fileInput = document.getElementById('docAnalyzerFile');
+        ['dragenter', 'dragover'].forEach(ev => {
+            dz.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); dz.classList.add('drag-over'); });
+        });
+        ['dragleave', 'drop'].forEach(ev => {
+            dz.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); dz.classList.remove('drag-over'); });
+        });
+        dz.addEventListener('drop', e => {
+            const f = e.dataTransfer?.files?.[0];
+            if (!f) return;
+            const allowed = ['pdf', 'docx', 'doc', 'txt'];
+            const ext = f.name.split('.').pop().toLowerCase();
+            if (!allowed.includes(ext)) { this.showError('Only PDF, DOCX or TXT files are supported'); return; }
+            // Assign file to input via DataTransfer so existing form flow works
+            const dt = new DataTransfer(); dt.items.add(f); fileInput.files = dt.files;
+            // Auto-fill name if blank
+            const nameInput = document.getElementById('docAnalyzerName');
+            if (!nameInput.value.trim()) nameInput.value = f.name.replace(/\.[^.]+$/, '');
+            // Trigger upload immediately
+            this.handleAnalyzerUpload();
+        });
     }
 
     async handleAnalyzerUpload() {
@@ -555,8 +759,17 @@ class ChatApp {
             const r = await fetch('/api/upload-document', { method: 'POST', body: fd });
             const data = await r.json();
             if (data.success) {
-                this.currentDocument = { filename: data.filename, summary: data.summary, topics: data.topics, content: data.content };
+                this.currentDocument = {
+                    id: data.id,
+                    filename: data.filename,
+                    display_name: data.display_name || data.filename,
+                    summary: data.summary,
+                    topics: data.topics,
+                    content: data.content,
+                };
                 this.renderAnalyzer();
+                // Refresh document history in sidebar
+                this.loadDocuments();
             } else { err.textContent = data.error || 'Failed'; err.style.display = 'block'; }
         } catch (e) { err.textContent = 'Upload failed'; err.style.display = 'block'; }
         finally { loading.style.display = 'none'; btn.disabled = false; btn.innerHTML = '<i class="fas fa-upload me-2"></i>Upload & Analyze'; }
@@ -565,12 +778,84 @@ class ChatApp {
     renderAnalyzer() {
         document.getElementById('docUploadSection').style.display = 'none';
         document.getElementById('docAnalysisSection').style.display = 'block';
-        document.getElementById('docAnalyzerTitle').textContent = this.currentDocument.filename;
-        document.getElementById('docSummaryContent').innerHTML = this.formatMessage(this.currentDocument.summary);
+        document.getElementById('docAnalyzerTitle').textContent = this.currentDocument.display_name || this.currentDocument.filename;
+        document.getElementById('docSummaryContent').innerHTML = this.renderMarkdown(this.currentDocument.summary || '');
         const topics = (this.currentDocument.topics || '').split(',').map(t => t.trim()).filter(Boolean);
         document.getElementById('docTopicsContent').innerHTML = topics.map(t => `<span class="topic-pill">${this.escapeHtml(t)}</span>`).join('');
         document.getElementById('docAnalyzerChatMessages').innerHTML = '';
         document.getElementById('docAnalyzerSearch').value = '';
+    }
+
+    // =================== Document history (Analyzer) ===================
+    async loadDocuments() {
+        if (!this.isLoggedIn) return;
+        try {
+            const r = await fetch('/api/documents');
+            const data = await r.json();
+            if (data.success) this.displayDocuments(data.documents);
+        } catch (e) { console.error('load docs', e); }
+    }
+
+    displayDocuments(list) {
+        const wrap = document.getElementById('documentsList');
+        wrap.innerHTML = '';
+        if (!list.length) {
+            wrap.innerHTML = '<div class="muted text-center p-2" style="font-size:12px;">No saved documents</div>';
+            return;
+        }
+        list.forEach(d => {
+            const el = document.createElement('div');
+            el.className = 'conversation-item';
+            if (this.currentDocument && this.currentDocument.id === d.id) el.classList.add('active');
+            el.dataset.docid = d.id;
+            const created = d.created_at ? new Date(d.created_at.replace(' ', 'T') + 'Z').toLocaleString() : '';
+            el.innerHTML = `
+                <div class="conversation-title"><i class="fas fa-file-lines me-1" style="color:var(--accent);"></i>${this.escapeHtml(d.display_name || d.filename)}</div>
+                <div class="conversation-date">${created}</div>
+                <button class="conversation-delete" data-id="${d.id}" aria-label="Delete"><i class="fas fa-trash"></i></button>
+            `;
+            el.addEventListener('click', e => { if (!e.target.closest('.conversation-delete')) this.openDocument(d.id); });
+            el.querySelector('.conversation-delete').addEventListener('click', e => { e.stopPropagation(); this.removeDocument(d.id); });
+            wrap.appendChild(el);
+        });
+    }
+
+    async openDocument(id) {
+        try {
+            const r = await fetch('/api/documents/' + id);
+            const data = await r.json();
+            if (!data.success) { this.showError(data.error || 'Failed to open'); return; }
+            const d = data.document;
+            this.currentDocument = {
+                id: d.id,
+                filename: d.filename,
+                display_name: d.display_name || d.filename,
+                summary: d.summary || '',
+                topics: d.topics || '',
+                content: d.content || '',
+            };
+            this.showAnalyzerView();
+            this.renderAnalyzer();
+            // Mark active in sidebar
+            document.querySelectorAll('#documentsList .conversation-item').forEach(el => {
+                el.classList.toggle('active', parseInt(el.dataset.docid) === id);
+            });
+        } catch (e) { this.showError('Failed to load document'); }
+    }
+
+    async removeDocument(id) {
+        if (!confirm('Delete this saved document?')) return;
+        try {
+            const r = await fetch('/api/documents/' + id + '/delete', { method: 'POST' });
+            const data = await r.json();
+            if (data.success) {
+                if (this.currentDocument && this.currentDocument.id === id) {
+                    this.currentDocument = null;
+                    this.showAnalyzerUpload();
+                }
+                this.loadDocuments();
+            }
+        } catch (e) { this.showError('Failed to delete'); }
     }
 
     // FIX: search now renders real DOM nodes (no escaped spans) by inserting
@@ -578,11 +863,9 @@ class ChatApp {
     searchAnalyzerContent(term) {
         const target = document.getElementById('docSummaryContent');
         const summary = this.currentDocument?.summary || '';
-        if (!term) { target.innerHTML = this.formatMessage(summary); return; }
-        // Escape user term for regex
+        if (!term) { target.innerHTML = this.renderMarkdown(summary); return; }
         const safeTerm = term.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
-        // Build formatted HTML first, then highlight matches against text nodes only
-        target.innerHTML = this.formatMessage(summary);
+        target.innerHTML = this.renderMarkdown(summary);
         const regex = new RegExp(safeTerm, 'gi');
         this._highlightTextNodes(target, regex);
     }
@@ -625,7 +908,7 @@ class ChatApp {
                 body: JSON.stringify({ message: msg, document_content: this.currentDocument.content, document_summary: this.currentDocument.summary }) });
             const data = await r.json();
             document.getElementById(thinkingId)?.remove();
-            if (data.success) box.insertAdjacentHTML('beforeend', `<div class="doc-message assistant"><strong>AI:</strong> ${this.formatMessage(data.response)}</div>`);
+            if (data.success) box.insertAdjacentHTML('beforeend', `<div class="doc-message assistant"><strong>AI:</strong> ${this.renderMarkdown(data.response || '')}</div>`);
             else box.insertAdjacentHTML('beforeend', `<div class="doc-message assistant"><strong>Error:</strong> ${this.escapeHtml(data.error||'Failed')}</div>`);
         } catch (e) {
             document.getElementById(thinkingId)?.remove();
